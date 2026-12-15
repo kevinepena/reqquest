@@ -363,7 +363,7 @@ satisfied only needs to be advanced through again.
 * READY_TO_COMPLETE
 
   None of the application's non-blocking workflow requirements are PENDING, but their prompts can still be edited.
-  A reviewer finishes the program with "Complete review" (the `completeApplication` mutation), which moves
+  A reviewer finishes the program with "Complete program" (the `completeApplication` mutation), which moves
   the application to COMPLETE. Editing an answer so that a requirement is PENDING again drops it back to
   WORKFLOW_NONBLOCKING.
 
@@ -371,15 +371,21 @@ satisfied only needs to be advanced through again.
   to edit: the program has no non-blocking stages, every one of them is already past its `nonBlockingSunset`, or
   the application was screened out before submission.
 
-  On the reviewer screen the "Complete program review" panel finishes every program. Where this phase applies its
-  "Complete review" button runs `completeApplication`. Where it is skipped (the application's
+  On the reviewer screen the "Complete program tasks" panel finishes every program. Where this phase applies its
+  "Complete program" button runs `completeApplication`. Where it is skipped (the application's
   `completesAfterNonBlocking` is false) nothing follows the last review or blocking workflow step, so the same
-  button performs that final `advanceWorkflow` in place of the section's "Mark complete", and "Edit review" reverses it.
+  button performs that final `advanceWorkflow` in place of the section's "Mark complete", and "Edit program" reverses it.
+
+  While a program is not ready, the panel also lists the questions it is waiting on that are asked on another
+  program: a requirement of its own is PENDING on a prompt it reads through `promptKeysNoDisplay`, so nothing on
+  its own page can be answered to satisfy it. Each question links to its row on the program that shows it. A
+  question on a program the reviewer cannot open, or one that is not part of the request, is listed without a
+  link and with a note saying so. The list is worked out in the UI from the data the page already loads.
 * COMPLETE
 
   There is nothing left to do on this application, and its non-blocking workflow prompts are locked. The request
   itself stays in non-blocking workflow until a reviewer completes it, which requires every application to be
-  COMPLETE. Until then a reviewer may "Edit review" (the `reopenApplication` mutation) to correct a non-blocking
+  COMPLETE. Until then a reviewer may "Edit program" (the `reopenApplication` mutation) to correct a non-blocking
   answer, unless the application completed on its own as described under READY_TO_COMPLETE. Once the request is
   COMPLETE, "Return to final workflow tasks" reopens every program at once. An application whose program has
   nothing to do after submission reaches this phase as soon as the request is submitted.

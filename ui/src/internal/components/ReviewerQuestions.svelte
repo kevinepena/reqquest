@@ -5,13 +5,14 @@
   import Edit from 'carbon-icons-svelte/lib/Edit.svelte'
   import SidePanelOpenFilled from 'carbon-icons-svelte/lib/SidePanelOpenFilled.svelte'
   import { enumPromptVisibility, enumRequirementStatus, enumRequirementType, PromptIndicators, statusReasonsToFeedback, statusReasonsToFieldFeedback, phaseChangeSuccessMessage, type PhaseChangeMutations, type StatusReason } from '@reqquest/ui'
-  import { correctionHoldSummary, correctionReturnSummary, DEFAULT_INVALIDATED_REASON, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
+  import { sharedPromptBlockers, correctionHoldSummary, correctionReturnSummary, DEFAULT_INVALIDATED_REASON, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
   import { FormInlineNotification, Panel, PanelFormDialog, TagSet } from '@txstate-mws/carbon-svelte'
   import { InlineNotification, Tooltip } from 'carbon-components-svelte'
   import { uiRegistry } from '$local';
   import { Button } from 'carbon-components-svelte'
   import type { PageData } from '../../routes/requests/[id]/approve/[programKey]/$types'
-  import { invalidate, invalidateAll } from '$app/navigation'
+  import { afterNavigate, invalidate, invalidateAll } from '$app/navigation'
+  import { resolve } from '$app/paths'
   import { tick } from 'svelte'
   import Review from "carbon-icons-svelte/lib/Review.svelte";
   import DelayedSkeleton from '$internal/components/DelayedSkeleton.svelte';
@@ -252,13 +253,13 @@
     if (!response.success) {
       toasts.add({
         type: 'error',
-        title: complete ? 'Could not complete program review' : 'Could not reopen program review',
+        title: complete ? 'Could not complete program' : 'Could not reopen program',
         message: response.messages.map(m => m.message).join('\n') || 'An unknown error occurred.'
       })
     } else {
       toasts.add({
         type: 'success',
-        message: complete ? 'Program review completed.' : 'Program review reopened for editing.'
+        message: complete ? 'Program completed.' : 'Program reopened for editing.'
       })
     }
   }
@@ -301,11 +302,11 @@
   $: readyForWorkflow = !application.nextWorkflowStage && application.phase === 'READY_FOR_WORKFLOW' ? lastStageKey : undefined
   // otherwise the button sits on the last non-stage panel on the page, wherever the layout put it
   $: latestWorkflow = readyForWorkflow ?? sections.filter(section => section.requirements.every(r => !r.workflowStage?.key)).pop()?.key
-  // the "Complete program review" panel counts the prompts on this page carrying the red "Required" dot
+  // the "Complete program tasks" panel counts the prompts on this page carrying the red "Required" dot
   $: requiredAnswerCount = new Set(sections.flatMap(section => section.requirements.flatMap(r => r.prompts.filter(isDisplayablePrompt).map(p => p.key)))
     .filter(key => promptIndicator[key]?.indicator === PromptIndicators.PENDING)).size
   // A program with non-blocking workflow still open in the non-blocking phase is finished there, with completeApplication.
-  // Any other program has nothing after its last review or blocking workflow step, so the "Complete program review" panel
+  // Any other program has nothing after its last review or blocking workflow step, so the "Complete program tasks" panel
   // takes over that step: it performs the final advance in place of that section's "Mark complete", and undoes it in place
   // of "Edit answers".
   $: selfClosing = !application.completesAfterNonBlocking
@@ -320,14 +321,30 @@
     ? (['REVIEW_COMPLETE', 'ACCEPTANCE', 'READY_TO_ACCEPT', 'COMPLETE'].includes(application.phase) ? 'complete' : finalAdvance || finalCompleteReview ? 'ready' : 'notready')
     : (application.phase === 'COMPLETE' ? 'complete' : application.phase === 'READY_TO_COMPLETE' ? 'ready' : 'notready')
 
-  async function completeProgramReview () {
+  // questions this program is waiting on that are only shown under another program
+  $: completionBlockers = sharedPromptBlockers(appRequest.applications, application).map(group => ({
+    programTitle: group.programTitle,
+    questions: group.questions.map(question => ({
+      title: question.title,
+      href: group.programKey && question.promptId ? `${resolve(`/requests/${appRequest.id}/approve/${group.programKey}`)}#dt-title-${question.promptId}` : undefined
+    }))
+  }))
+  // arriving from one of those links: the row may not have been rendered when the router looked for the anchor
+  afterNavigate(async () => {
+    const anchor = decodeURIComponent(window.location.hash.slice(1))
+    if (!anchor.startsWith('dt-title-')) return
+    await tick()
+    document.getElementById(anchor)?.scrollIntoView({ block: 'center' })
+  })
+
+  async function completeProgram () {
     if (!selfClosing) return await setProgramComplete(true)
     if (finalAdvance) return await advanceWorkflow()
     loading = true
     await appRequestPhaseChange('completeReview')
   }
 
-  async function editProgramReview () {
+  async function editProgram () {
     if (selfClosing) await reverseWorkflow()
     else await setProgramComplete(false)
   }
@@ -496,8 +513,9 @@
   canComplete={selfClosing ? finalAdvance || finalCompleteReview : !!application.actions?.completeApplication}
   canReopen={selfClosing ? finalReverse : !!application.actions?.reopenApplication}
   requiredCount={requiredAnswerCount}
-  on:complete={completeProgramReview}
-  on:reopen={editProgramReview}
+  blockers={completionBlockers}
+  on:complete={completeProgram}
+  on:reopen={editProgram}
 />
 
 {#if showPromptDialog && promptBeingEdited}

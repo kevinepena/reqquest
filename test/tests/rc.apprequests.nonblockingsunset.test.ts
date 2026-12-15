@@ -75,8 +75,8 @@ const auditPrompt = (state: State, requirementKey: string, promptKey: string) =>
 /** Either way the reviewer screen offers an edit: the pencil/dialog button, or the prompt's form rendered inline. */
 const editControls = (promptId: number) => `#edit-btn-${promptId}, dd[role="group"][aria-labelledby="dt-title-${promptId}"]`
 
-const markComplete = (page: Page) => page.getByRole('button', { name: 'Complete review', exact: true })
-const reopen = (page: Page) => page.getByRole('button', { name: 'Edit review', exact: true })
+const markComplete = (page: Page) => page.getByRole('button', { name: 'Complete program', exact: true })
+const reopen = (page: Page) => page.getByRole('button', { name: 'Edit program', exact: true })
 
 test.describe.serial('Non-blocking workflow closes at its sunset phase or when its program is marked complete', { tag: '@rc' }, () => {
   let appRequestId = 0
@@ -163,10 +163,10 @@ test.describe.serial('Non-blocking workflow closes at its sunset phase or when i
     expect(completesAfterNonBlocking(swdev)).toEqual(true)
     expect(completesAfterNonBlocking(ops)).toEqual(false)
 
-    // so operations & infrastructure has nothing after review: its last "Mark complete" is the panel's "Complete review",
-    // and "Edit review" takes it back
+    // so operations & infrastructure has nothing after review: its last "Mark complete" is the panel's "Complete program",
+    // and "Edit program" takes it back
     await reviewerPage.goto(`/requests/${appRequestId}/approve/${ops}`)
-    await expect(reviewerPage.getByText('review is ready to complete.')).toBeVisible()
+    await expect(reviewerPage.getByText('is ready to complete', { exact: false })).toBeVisible()
     await expect(reviewerPage.getByRole('button', { name: 'Mark complete', exact: true })).toHaveCount(0)
     await markComplete(reviewerPage).click()
     await expect(reopen(reviewerPage)).toHaveCount(1)
@@ -196,7 +196,7 @@ test.describe.serial('Non-blocking workflow closes at its sunset phase or when i
     await expect(reviewerPage.locator(`#dt-title-${sunset.id}`)).toHaveCount(1)
     await expect(reviewerPage.locator(editControls(sunset.id))).toHaveCount(0)
     // the open stage's audits are unanswered, so the completion panel says so and offers nothing to click
-    await expect(reviewerPage.getByText('review is not ready to complete.')).toBeVisible()
+    await expect(reviewerPage.getByText('is not ready to complete')).toBeVisible()
     await expect(markComplete(reviewerPage)).toBeDisabled()
   })
 
@@ -246,7 +246,7 @@ test.describe.serial('Non-blocking workflow closes at its sunset phase or when i
     await reviewerPage.goto(`/requests/${appRequestId}/approve/${swdev}`)
     await expect(reviewerPage.locator(editControls(control.id))).toHaveCount(1)
     await expect(reopen(reviewerPage)).toHaveCount(0)
-    await expect(reviewerPage.getByText('review is ready to complete.')).toBeVisible()
+    await expect(reviewerPage.getByText('is ready to complete', { exact: false })).toBeVisible()
     await expect(markComplete(reviewerPage)).toBeEnabled()
     await markComplete(reviewerPage).click()
 
