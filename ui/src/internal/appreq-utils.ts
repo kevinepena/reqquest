@@ -1,4 +1,4 @@
-import { enumIneligiblePhases, enumRequirementStatus, type IneligiblePhases, type UIRegistry } from '@reqquest/ui'
+import { enumIneligiblePhases, enumRequirementStatus, type ApplicationPhase, type IneligiblePhases, type UIRegistry } from '@reqquest/ui'
 
 /**
  * True when this application is ineligible because of an applicant requirement (PREQUAL, QUALIFICATION
@@ -15,6 +15,34 @@ export function isIneligibleByApplicantRequirement (application: { ineligiblePha
   return application.ineligiblePhase === enumIneligiblePhases.PREQUAL || application.ineligiblePhase === enumIneligiblePhases.QUALIFICATION
 }
 
+
+const selfClosingCompletePhases = new Set<ApplicationPhase>(['REVIEW_COMPLETE', 'ACCEPTANCE', 'READY_TO_ACCEPT', 'COMPLETE'])
+
+export function isProgramComplete (application: { phase: ApplicationPhase, completesAfterNonBlocking: boolean }) {
+  return application.completesAfterNonBlocking
+    ? application.phase === 'COMPLETE'
+    : selfClosingCompletePhases.has(application.phase)
+}
+
+export type ProgramCompletionState = 'notready' | 'ready' | 'complete'
+
+export function programCompletionText (title: string, state: ProgramCompletionState, requiredCount: number, hasBlockers: boolean) {
+  const allAnswered = 'All required questions have been answered for this program.'
+  switch (state) {
+    case 'complete':
+      return { heading: `${title} is complete`, detail: allAnswered }
+    case 'ready':
+      return { heading: `${title} is ready to complete`, detail: allAnswered }
+    default: {
+      const heading = `${title} is not ready to complete`
+      if (requiredCount === 1) return { heading, detail: 'Resolve 1 required question in this program.' }
+      if (requiredCount > 1) return { heading, detail: `Resolve ${requiredCount} required questions in this program.` }
+      // the shared questions listed beside it say what is outstanding
+      if (hasBlockers) return { heading, detail: '' }
+      return { heading, detail: 'Finish the remaining steps for this program.' }
+    }
+  }
+}
 
  // Return the appRequests with any application that is ineligible because of an applicant requirement stripped out of each one. See `isIneligibleByApplicantRequirement`.
 export function excludeApplicantRequirementIneligibleApps<T extends { applications: { ineligiblePhase?: IneligiblePhases | null }[] }> (appRequests: T[]): T[] {

@@ -5,20 +5,23 @@
   import Edit from 'carbon-icons-svelte/lib/Edit.svelte'
   import SidePanelOpenFilled from 'carbon-icons-svelte/lib/SidePanelOpenFilled.svelte'
   import { enumPromptVisibility, enumRequirementStatus, enumRequirementType, PromptIndicators, statusReasonsToFeedback, statusReasonsToFieldFeedback, phaseChangeSuccessMessage, type PhaseChangeMutations, type StatusReason } from '@reqquest/ui'
-  import { sharedPromptBlockers, correctionHoldSummary, correctionReturnSummary, DEFAULT_INVALIDATED_REASON, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
-  import { FormInlineNotification, Panel, PanelFormDialog, TagSet } from '@txstate-mws/carbon-svelte'
+  import { sharedPromptBlockers, correctionHoldSummary, correctionReturnSummary, DEFAULT_INVALIDATED_REASON, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, isProgramComplete, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
+  import { FormInlineNotification, Panel, PanelFormDialog, TagSet, UISHELL_STICKY_CONTEXT, type UIShellStickyStore } from '@txstate-mws/carbon-svelte'
   import { InlineNotification, Tooltip } from 'carbon-components-svelte'
   import { uiRegistry } from '$local';
   import { Button } from 'carbon-components-svelte'
   import type { PageData } from '../../routes/requests/[id]/approve/[programKey]/$types'
   import { afterNavigate, invalidate, invalidateAll } from '$app/navigation'
   import { resolve } from '$app/paths'
-  import { tick } from 'svelte'
+  import { getContext, tick } from 'svelte'
+  import { writable } from 'svelte/store'
   import Review from "carbon-icons-svelte/lib/Review.svelte";
   import DelayedSkeleton from '$internal/components/DelayedSkeleton.svelte';
   import WarningIconYellow from './WarningIconYellow.svelte';
   import MissingDefinitionNotification from './MissingDefinitionNotification.svelte';
   import ProgramCompletionPanel from './ProgramCompletionPanel.svelte';
+  import ReviewerTasksOutline from './ReviewerTasksOutline.svelte';
+  import CorrectionsOutstandingNotice from './CorrectionsOutstandingNotice.svelte';
   import { toasts } from '@txstate-mws/svelte-components';
   import { randomid } from 'txstate-utils'
 
@@ -264,8 +267,8 @@
     }
   }
 
-  // answered/total reviewer questions in a section
-  function reviewerQuestionTally (section: { requirements: ApplicationRequirement[] }) {
+  // the reviewer questions a section counts: one per prompt, automations left out
+  function reviewerQuestions (section: { requirements: ApplicationRequirement[] }) {
     const questions = new Map<string, ApplicationRequirement['prompts'][number]>()
     for (const requirement of section.requirements) {
       if (!reviewerRequirementTypes.has(requirement.type)) continue
@@ -273,10 +276,22 @@
         if (!uiRegistry.getPrompt(prompt.key)?.automation) questions.set(prompt.id, prompt)
       }
     }
-    const answered = [...questions.values()].filter(p => p.answered && !p.invalidated).length
-    return { answered, total: questions.size }
+    return [...questions.values()]
+  }
+  // answered/total reviewer questions in a section
+  function reviewerQuestionTally (section: { requirements: ApplicationRequirement[] }) {
+    const questions = reviewerQuestions(section)
+    return { answered: questions.filter(p => p.answered && !p.invalidated).length, total: questions.length }
   }
   $: reviewerQuestionTallies = Object.fromEntries(sections.map(section => [section.key, reviewerQuestionTally(section)]))
+  function reviewerRequiredTally (section: { requirements: ApplicationRequirement[] }, indicators: typeof promptIndicator) {
+    const questions = reviewerQuestions(section)
+    const answered = questions.filter(p => p.answered && !p.invalidated).length
+    const outstanding = questions.filter(p => !(p.answered && !p.invalidated) &&
+      (p.invalidated || indicators[p.key]?.indicator === PromptIndicators.PENDING)).length
+    return { answered, total: answered + outstanding }
+  }
+  $: reviewerRequiredTallies = Object.fromEntries(sections.map(section => [section.key, reviewerRequiredTally(section, promptIndicator)]))
 
   function isPromptDisabled (app: typeof application, section: { requirements: ApplicationRequirement[] }, requirement: ApplicationRequirement, prompt: ApplicationRequirement['prompts'][number]) {
     const def = uiRegistry.getPrompt(prompt.key)
@@ -317,9 +332,9 @@
     !application.workflowStage && !!basicRequestData?.actions.completeReview
   $: finalReverse = selfClosing && application.phase === 'REVIEW_COMPLETE' && !!application.actions?.reverseWorkflow
   let completionState: 'notready' | 'ready' | 'complete'
-  $: completionState = selfClosing
-    ? (['REVIEW_COMPLETE', 'ACCEPTANCE', 'READY_TO_ACCEPT', 'COMPLETE'].includes(application.phase) ? 'complete' : finalAdvance || finalCompleteReview ? 'ready' : 'notready')
-    : (application.phase === 'COMPLETE' ? 'complete' : application.phase === 'READY_TO_COMPLETE' ? 'ready' : 'notready')
+  $: completionState = isProgramComplete(application)
+    ? 'complete'
+    : (selfClosing ? finalAdvance || finalCompleteReview : application.phase === 'READY_TO_COMPLETE') ? 'ready' : 'notready'
 
   // questions this program is waiting on that are only shown under another program
   $: completionBlockers = sharedPromptBlockers(appRequest.applications, application).map(group => ({
@@ -355,6 +370,21 @@
     ? sections.find(section => section.requirements[0]?.workflowStage?.key === application.previousWorkflowStage?.key)?.key
     : sections.filter(section => section.requirements.every(r => !r.workflowStage?.key)).pop()?.key
 
+  // the Tasks outline is pinned at the same offset as the right-hand sidebar in ApproveLayout, so the two travel down the page level
+  const stickyShellHeader = getContext<UIShellStickyStore | undefined>(UISHELL_STICKY_CONTEXT) ?? writable({ height: 0 })
+
+  function onOutlineClick (e: MouseEvent) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !(e.target instanceof Element)) return
+    const hash = e.target.closest('a')?.getAttribute('href')
+    if (!hash?.startsWith('#')) return
+    const target = document.getElementById(decodeURIComponent(hash.slice(1)))
+    if (!target) return
+    e.preventDefault()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
+    target.focus({ preventScroll: true })
+  }
+
   /** inline autoSave forms: refresh statuses/indicators only, never touch the live form */
   async function onPromptAutoSaved () {
     await refreshReviewData()
@@ -368,7 +398,24 @@
   }
 
 </script>
+<div class="review-with-outline" style:--sticky-top="{$stickyShellHeader.height}px">
+<!-- the rows are links, which the keyboard already activates as clicks -->
+<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+<div class="review-outline" on:click={onOutlineClick}>
+  <ReviewerTasksOutline
+    {sections}
+    tallies={reviewerRequiredTallies}
+    programTitle={application.title}
+    state={completionState}
+    requiredCount={requiredAnswerCount}
+    blockers={completionBlockers}
+    maxHeight="calc(100dvh - {$stickyShellHeader.height}px - 30px)"
+  />
+</div>
+<div class="review-panels">
+{#if basicRequestData}<CorrectionsOutstandingNotice {basicRequestData} />{/if}
 {#each sections as section (section.key)}
+  <div class="review-anchor" id="review-section-{section.key}" tabindex="-1">
   <Panel title={section.title} expandable expanded>
     <svelte:fragment slot="headerRight">
       {@const tally = reviewerQuestionTallies[section.key]}
@@ -435,7 +482,7 @@
                     {:else if promptIndicator[prompt.key]?.indicator === PromptIndicators.WARNING}
                         <WarningIconYellow />
                     {:else if promptIndicator[prompt.key]?.indicator === PromptIndicators.DISQUALIFYING}
-                        <WarningFilled size={20} class="disqualifying-icon" style="fill: var(--cds-support-01, #da1e28)" />
+                        <WarningFilled size={20} class="disqualifying-icon" style="fill: var(--cds-support-error, #da1e28)" />
                     {:else if promptIndicator[prompt.key]?.indicator === PromptIndicators.PENDING}
                         <svg class="pending-dot" xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden="true">
                           <circle cx="4" cy="4" r="4" />
@@ -506,7 +553,9 @@
       </div>
     {/if}
   </Panel>
+  </div>
 {/each}
+<div class="review-anchor" id="complete-program-tasks" tabindex="-1">
 <ProgramCompletionPanel
   title={application.title}
   state={completionState}
@@ -517,6 +566,9 @@
   on:complete={completeProgram}
   on:reopen={editProgram}
 />
+</div>
+</div>
+</div>
 
 {#if showPromptDialog && promptBeingEdited}
 {@const formMode = uiRegistry.getPrompt(promptBeingEdited.key)?.formMode === 'full' ? 'large' : undefined}
@@ -575,6 +627,51 @@
 {/if}
 
 <style>
+  .review-with-outline {
+    display: flex;
+    align-items: flex-start;
+    gap: 15px;
+  }
+  /* same offset as .review-sidebar in ApproveLayout. ProgressOutline is sticky on its own, but inside a wrapper
+     of its own height that never engages, so this is the rule that applies. No ancestor may set overflow. */
+  .review-outline {
+    flex: 0 0 17rem;
+    position: sticky;
+    z-index: 1;
+    top: calc(var(--sticky-top, 0px) + 15px);
+  }
+  .review-panels {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .review-anchor {
+    scroll-margin-top: calc(var(--sticky-top, 0px) + 15px);
+  }
+  .review-anchor:focus:not(:focus-visible) {
+    outline: none;
+  }
+  /* too narrow for both columns: the outline sits above the questions and stops following the page */
+  @container (max-width: 44rem) {
+    .review-with-outline {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .review-outline {
+      flex-basis: auto;
+      position: static;
+    }
+  }
+  /* here ProgressOutline is only its popout button, which is small enough to keep in reach */
+  @media (max-width: 744px) {
+    .review-with-outline {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .review-outline {
+      flex-basis: auto;
+      position: sticky;
+    }
+  }
   dl.prompts {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -643,7 +740,7 @@
     background-color: var(--background-cool-light);
   }
   .prompts dt.isReviewerQuestion:not(.disabled):not(.large), .prompts dd.isReviewerQuestion:not(.disabled) {
-    border-bottom-color: var(--cds-ui-04, #8d8d8d);
+    border-bottom-color: var(--cds-border-strong-01, #8d8d8d);
   }
   .prompts dd.large.isReviewerQuestion:not(.disabled):has(> :global(.prompt-display-grid))::after,
   .prompts dd.large.isReviewerQuestion:not(.disabled):has(> .display-wrap > :global(.prompt-display-grid))::after,
@@ -653,7 +750,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    border-bottom: 1px solid var(--cds-ui-04, #8d8d8d);
+    border-bottom: 1px solid var(--cds-border-strong-01, #8d8d8d);
     pointer-events: none;
   }
   .prompts dt.isReviewerQuestion.disabled, .prompts dd.isReviewerQuestion.disabled {
@@ -710,16 +807,16 @@
     line-height: 1.2;
   }
   .prompts dt :global(.warning-icon) {
-    fill: var(--cds-inverse-support-03, #f1c21b);
+    fill: var(--cds-support-warning-inverse, #f1c21b);
   }
   :global(.disqualifying-icon) {
-    fill: var(--cds-support-01, #da1e28);
+    fill: var(--cds-support-error, #da1e28);
   }
   .pending-dot {
     width: 8px;
     height: 8px;
     aspect-ratio: 1/1;
-    fill: var(--cds-support-01, #da1e28);
+    fill: var(--cds-support-error, #da1e28);
   }
   :global(.panel:has(.prompts.section-disabled) .panel-header) {
     background-color: #8C8C8C !important;
