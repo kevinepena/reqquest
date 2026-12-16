@@ -133,8 +133,12 @@ export const confirm_cat_microchip_service_workflow_req: RequirementDefinition =
   promptKeys: ['confirm_cat_microchip_service_prompt'],
   resolve: (data, config) => {
     const confMicroSvcData = data.confirm_cat_microchip_service_prompt as ConfirmCatMicrochipServicePromptData
-    if (confMicroSvcData == null) return { status: RequirementStatus.PENDING }
-    if (confMicroSvcData.serviceDate === null) return { status: RequirementStatus.PENDING }
+    // a reviewer instruction on a pending non-blocking requirement: it must stay off the applicant's Application.statusReason
+    const reason = 'Do not complete this request until the microchip service is confirmed.'
+    if (confMicroSvcData == null) return { status: RequirementStatus.PENDING, reason }
+    if (confMicroSvcData.serviceDate === null) return { status: RequirementStatus.PENDING, reason }
+    // unlike the pending reason above, a reviewer requirement's warning does reach the applicant once results are released
+    if (!confMicroSvcData.details?.trim()) return { status: RequirementStatus.WARNING, reason: 'Microchip service was confirmed without any details.' }
     return { status: RequirementStatus.MET }
   }
 }

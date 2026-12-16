@@ -8,9 +8,9 @@ export class ApplicationResolver {
     return ctx.svc(ApplicationService).maySeeFullStatus(application) ? application.status : ApplicationStatus.PENDING
   }
 
-  @FieldResolver(returns => String, { nullable: true, description: 'When one of the application\'s requirements is failing or throwing a warning, its reason will be copied here for convenience. If there is a warning and then later a failure, the failure reason will win. Null when the current user is not authorized to see the full status of a submitted application.' })
-  statusReason (@Ctx() ctx: RQContext, @Root() application: Application) {
-    return ctx.svc(ApplicationService).maySeeStatusReason(application) ? application.statusReason : null
+  @FieldResolver(returns => String, { nullable: true, description: 'When one of the application\'s requirements is failing or throwing a warning, its reason will be copied here for convenience. If there is a warning and then later a failure, the failure reason will win. Null when the current user is not authorized to see the full status of a submitted application. Also null for an applicant while it would be the reason of a non-blocking workflow requirement that is still pending, which is addressed to the reviewer.' })
+  async statusReason (@Ctx() ctx: RQContext, @Root() application: Application) {
+    return await ctx.svc(ApplicationService).statusReasonFor(application) ?? null
   }
 
   @FieldResolver(returns => IneligiblePhases, { nullable: true, description: 'The phase in which this application became ineligible for benefits. Useful for reporting / filtering. Null if the application is not (yet) ineligible, or if it became ineligible during review and the current user is not authorized to see the full status yet.' })

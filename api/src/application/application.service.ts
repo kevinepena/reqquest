@@ -1,5 +1,5 @@
 import { OneToManyLoader, PrimaryKeyLoader } from 'dataloader-factory'
-import { rescindApplication, restoreApplication, advanceWorkflow, completeApplication, reopenApplication, isPresubmissionIneligible, nonBlockingSunsetReached, appConfig, Application, ApplicationPhase, ApplicationRescindedStatus, ApplicationStatus, AppRequest, AppRequestPhase, AppRequestService, AppRequestStatus, IneligiblePhases, AppRequestStatusDB, appRequestTransaction, AuthService, evaluateAppRequest, getApplications, PeriodWorkflowStage, programRegistry, ProgramService, reverseWorkflow, ValidatedAppRequestResponse, WorkflowStage } from '../internal.js'
+import { rescindApplication, restoreApplication, advanceWorkflow, completeApplication, reopenApplication, isPresubmissionIneligible, nonBlockingSunsetReached, appConfig, Application, ApplicationPhase, ApplicationRescindedStatus, ApplicationStatus, AppRequest, AppRequestPhase, AppRequestService, AppRequestStatus, IneligiblePhases, AppRequestStatusDB, appRequestTransaction, AuthService, evaluateAppRequest, getApplications, PeriodWorkflowStage, programRegistry, ProgramService, reverseWorkflow, ValidatedAppRequestResponse, WorkflowStage, ApplicationRequirementServiceInternal, RequirementStatus } from '../internal.js'
 import { BaseService } from '@txstate-mws/graphql-server'
 import { isBlank } from 'txstate-utils'
 import { applicationPhaseNotifications, applicationBenefitRescindRestoreNotifications } from '../util/notifications.js'
@@ -137,6 +137,24 @@ export class ApplicationService extends AuthService<Application> {
     if (this.mayViewAsReviewer(application)) return true
     if (application.appRequestPhase === AppRequestPhase.STARTED) return true
     return statusVisibleToApplicant(application.phase, application.appRequestPhase, application.awaitingCorrection)
+  }
+
+  /**
+   * The status reason as the current user may see it.
+   *
+   * During non-blocking workflow eligibility is settled and the status carries over, so the stored reason
+   * no longer explains the status: it is the reason of the first failing non-blocking requirement or,
+   * when none fails, of the first one still PENDING. A pending one is an instruction to the reviewer
+   * who has yet to answer it ("do not close until..."), so an applicant never receives it. Derived from
+   * the requirement rows rather than stored, so reviewers keep the reason and evaluation is untouched.
+   */
+  async statusReasonFor (application: Application) {
+    if (!this.maySeeStatusReason(application)) return undefined
+    if (this.mayViewAsReviewer(application)) return application.statusReason
+    if (application.phase !== ApplicationPhase.WORKFLOW_NONBLOCKING) return application.statusReason
+    const requirements = await this.svc(ApplicationRequirementServiceInternal).findByApplication(application)
+    const nonBlockingFailed = requirements.some(req => req.status === RequirementStatus.DISQUALIFYING && programRegistry.getWorkflowStageByKey(req.workflowStageKey)?.nonBlocking)
+    return nonBlockingFailed ? application.statusReason : undefined
   }
 
   maySeeIneligiblePhase (application: Application) {
