@@ -11,7 +11,7 @@
   import { uiRegistry } from '$local'
   import DocumentExport from 'carbon-icons-svelte/lib/DocumentExport.svelte'
   import { exportTitle } from '../appreq-utils.js'
-  import { longNumericTime } from '../util.js'
+  import { longNumericTime, portal } from '../util.js'
   import PrintExport from './PrintExport.svelte'
 
   
@@ -251,8 +251,10 @@
   }
 </script>
 
-{#if loading}  
-    <Loading />    
+<!-- on <body>: the sticky sidebar this card sits in is a stacking context, so an overlay left inside it
+     paints underneath the question panels -->
+{#if loading}
+  <div use:portal><Loading /></div>
 {/if}
 
 <PrintExport bind:this={printExport} {uiRegistry} />
