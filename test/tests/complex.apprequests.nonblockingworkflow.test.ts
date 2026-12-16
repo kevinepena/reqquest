@@ -85,7 +85,8 @@ test.describe.serial('Non-blocking workflow is owed by an application denied in 
     const applicantState = await getState(applicantRequest.graphql, appRequestId)
     expect(application(applicantState, cat).phase).toEqual('WORKFLOW_NONBLOCKING')
     expect(application(applicantState, cat).statusReason).toBeNull()
-    // only that channel is withheld: the denial the review produced still shows on its own requirement
+    expect(requirement(applicantState, cat, 'confirm_cat_microchip_service_workflow_req').statusReason).toBeNull()
+    // only non-blocking workflow is withheld: the denial the review produced still shows on its own requirement
     expect(application(applicantState, cat).requirements.some(r => r.status === 'DISQUALIFYING')).toEqual(true)
   })
 
@@ -135,7 +136,7 @@ test.describe.serial('Non-blocking workflow is owed by an application denied in 
     await expectRefused(reviewerRequest.graphql, 'reopenApplication', applicationAction('reopenApplication'), { applicationId: application(state, dog).id })
   })
 
-  test('A warning from the reviewer\'s non-blocking requirement still reaches the applicant', async ({ reviewerRequest, applicantRequest }) => {
+  test('A warning from the reviewer\'s non-blocking requirement never reaches the applicant', async ({ reviewerRequest, applicantRequest }) => {
     const warningReason = 'Microchip service was confirmed without any details.'
     const key = 'confirm_cat_microchip_service_workflow_req'
     let state = await getState(reviewerRequest.graphql, appRequestId)
@@ -145,11 +146,13 @@ test.describe.serial('Non-blocking workflow is owed by an application denied in 
     state = await getState(reviewerRequest.graphql, appRequestId)
     expect(requirement(state, cat, key).status).toEqual('WARNING')
     expect(requirement(state, cat, key).statusReason).toEqual(warningReason)
-    // withholding the pending reason from Application.statusReason must not take the warning with it: the
-    // applicant's dashboard card lists a WARNING requirement's own reason, and that is deliberately still released
+    expect(application(state, cat).phase).toEqual('READY_TO_COMPLETE')
+    // non-blocking workflow is reviewer-side follow-up and audit: whatever it concludes, the applicant reads the
+    // requirement as pending with no reason, and it cannot surface through the program's status reason either
     const applicantState = await getState(applicantRequest.graphql, appRequestId)
-    expect(requirement(applicantState, cat, key).status).toEqual('WARNING')
-    expect(requirement(applicantState, cat, key).statusReason).toEqual(warningReason)
+    expect(requirement(applicantState, cat, key).status).toEqual('PENDING')
+    expect(requirement(applicantState, cat, key).statusReason).toBeNull()
+    expect(application(applicantState, cat).statusReason).toBeNull()
     // put the passing answer back for the completion below
     await expectAction(reviewerRequest.graphql, 'updatePrompt', updatePromptMutation, { promptId: prompt.id, data: passing })
     expect(requirement(await getState(reviewerRequest.graphql, appRequestId), cat, key).status).toEqual('MET')
