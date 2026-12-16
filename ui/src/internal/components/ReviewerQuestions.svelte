@@ -6,7 +6,7 @@
   import SidePanelOpenFilled from 'carbon-icons-svelte/lib/SidePanelOpenFilled.svelte'
   import { enumPromptVisibility, enumRequirementStatus, enumRequirementType, PromptIndicators, statusReasonsToFeedback, statusReasonsToFieldFeedback, phaseChangeSuccessMessage, type PhaseChangeMutations, type StatusReason } from '@reqquest/ui'
   import { sharedPromptBlockers, correctionReturnSummary, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, isProgramComplete, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
-  import { FormInlineNotification, Panel, PanelFormDialog, TagSet, UISHELL_STICKY_CONTEXT, type UIShellStickyStore } from '@txstate-mws/carbon-svelte'
+  import { confirmationStore, FormInlineNotification, Panel, PanelFormDialog, TagSet, UISHELL_STICKY_CONTEXT, type UIShellStickyStore } from '@txstate-mws/carbon-svelte'
   import { InlineNotification, Tooltip } from 'carbon-components-svelte'
   import { uiRegistry } from '$local';
   import { Button } from 'carbon-components-svelte'
@@ -206,7 +206,15 @@
     await invalidateAll()
   }
 
+  async function confirmReleaseReview () {
+    const appRequestWord = uiRegistry.getWord('appRequest').toLowerCase()
+    const lines = [`This moves the program from 'In review' to 'Review complete'. The applicant will be emailed, and their dashboard card will show the result of this review.`]
+    if (completesRequestReview) lines.push(`This is the last program in review, so the ${appRequestWord} review will be completed as well.`)
+    return await confirmationStore.confirm(lines.join(' '), { title: `Complete review of "${application.title}"?`, yesText: 'Complete and notify applicant', noText: 'Cancel' })
+  }
+
   async function advanceWorkflow () {
+    if (finalToReviewComplete && !await confirmReleaseReview()) return
     loading = true
     const response = await api.advanceWorkflow(application.id)
     await invalidateAll()
@@ -326,10 +334,13 @@
   // of "Edit answers".
   $: selfClosing = !application.completesAfterNonBlocking
   // the advance that lands on REVIEW_COMPLETE
-  $: finalAdvance = selfClosing && !!application.actions?.advanceWorkflow && !application.nextWorkflowStage
+  $: finalToReviewComplete = !!application.actions?.advanceWorkflow && !application.nextWorkflowStage
+  $: finalAdvance = selfClosing && finalToReviewComplete
   // a single program with no blocking stages is never advanced: the API offers the request's Complete Review directly
   $: finalCompleteReview = selfClosing && !application.actions?.advanceWorkflow && application.phase === 'READY_FOR_WORKFLOW' &&
     !application.workflowStage && !!basicRequestData?.actions.completeReview
+  $: completesRequestReview = finalCompleteReview || appRequest.applications.every(a => a.id === application.id ||
+    a.phase === 'REVIEW_COMPLETE' || a.phase === 'COMPLETE' || a.ineligiblePhase === 'PREQUAL' || a.ineligiblePhase === 'QUALIFICATION')
   $: finalReverse = selfClosing && application.phase === 'REVIEW_COMPLETE' && !!application.actions?.reverseWorkflow
   let completionState: 'notready' | 'ready' | 'complete'
   $: completionState = isProgramComplete(application)
@@ -355,6 +366,7 @@
   async function completeProgram () {
     if (!selfClosing) return await setProgramComplete(true)
     if (finalAdvance) return await advanceWorkflow()
+    if (!await confirmReleaseReview()) return
     loading = true
     await appRequestPhaseChange('completeReview')
   }

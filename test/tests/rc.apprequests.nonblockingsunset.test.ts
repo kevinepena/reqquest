@@ -168,7 +168,16 @@ test.describe.serial('Non-blocking workflow closes at its sunset phase or when i
     await reviewerPage.goto(`/requests/${appRequestId}/approve/${ops}`)
     await expect(reviewerPage.locator('.completion-status').getByText('is ready to complete', { exact: false })).toBeVisible()
     await expect(reviewerPage.getByRole('button', { name: 'Mark complete', exact: true })).toHaveCount(0)
+    // reaching 'Review complete' emails the applicant and releases the result, so it is confirmed first
+    const confirmation = reviewerPage.getByRole('dialog').filter({ hasText: 'The applicant will be emailed' })
     await markComplete(reviewerPage).click()
+    await expect(confirmation).toContainText(`from 'In review' to 'Review complete'`)
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(confirmation).toHaveCount(0)
+    await expect(markComplete(reviewerPage)).toBeEnabled()
+    expect(application(await getState(reviewerRequest.graphql, appRequestId), ops).phase).toEqual('READY_FOR_WORKFLOW')
+    await markComplete(reviewerPage).click()
+    await confirmation.getByRole('button', { name: 'Complete and notify applicant', exact: true }).click()
     await expect(reopen(reviewerPage)).toHaveCount(1)
     await expect(markComplete(reviewerPage)).toHaveCount(0)
     expect(application(await getState(reviewerRequest.graphql, appRequestId), ops).phase).toEqual('REVIEW_COMPLETE')
@@ -250,6 +259,7 @@ test.describe.serial('Non-blocking workflow closes at its sunset phase or when i
     await expect(markComplete(reviewerPage)).toBeEnabled()
     await markComplete(reviewerPage).click()
 
+    // completing a program inside non-blocking workflow tells the applicant nothing, so it is not confirmed
     await expect(reopen(reviewerPage)).toHaveCount(1)
     await expect(markComplete(reviewerPage)).toHaveCount(0)
     await expect(reviewerPage.locator(`#dt-title-${control.id}`)).toHaveCount(1)

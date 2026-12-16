@@ -1107,6 +1107,7 @@ class API extends APIBase {
           phase: true,
           status: true,
           statusReason: true,
+          ineligiblePhase: true,
           title: true,
           navTitle: true,
           programKey: true,
