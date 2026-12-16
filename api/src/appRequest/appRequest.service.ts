@@ -12,7 +12,7 @@ import {
   reopenAppRequest, appRequestReturnToApplicant, acceptOffer, ApplicationService, RequirementPromptService,
   AppRequestPhase, appRequestReturnToOffer, appRequestReturnToReview, promptRegistry,
   PaginationInfoWithTotalItems, Pagination, appRequestComplete, appRequestReturnToNonBlocking,
-  countAppRequests, countAppRequestApplicants, getApplications, allApplicationsAutoCompleted, isPresubmissionIneligible, ApplicationPhase, programRegistry,
+  AUTO_COMPLETED_REQUEST, countAppRequests, countAppRequestApplicants, getApplications, allApplicationsAutoCompleted, isPresubmissionIneligible, ApplicationPhase, programRegistry,
   promptInCorrectionSet, correctionNeedsReturn, correctsInPlace, correctionConfirmOnly, isApplicantCorrectable, appRequestRequestCorrections, getLastApplicantSaveSinceRelease, correctionsRequestedActivity, RequirementPromptServiceInternal, MailService,
   CORRECTION_CONFIRM_REASON, CorrectionState, appRequestReclaim, getReclaimOutcome, ReclaimOutcome, ReclaimNeedsConfirmationError, type Application, type CorrectionOutstanding, type RequirementPrompt
 } from '../internal.js'
@@ -459,25 +459,35 @@ export class AppRequestService extends AuthService<AppRequest> {
     return this.hasControl('AppRequest', 'offer', appRequest.tags)
   }
 
-  mayReturnToOffer (appRequest: AppRequest) {
+  private async hasReopenableNonBlocking (appRequest: AppRequest) {
+    const applicationSvc = this.svc(ApplicationService)
+    const applications = await applicationSvc.raw.findByAppRequest(appRequest)
+    return await someAsync(applications, async a => !isPresubmissionIneligible(a) && await applicationSvc.completesAfterNonBlocking(a))
+  }
+
+  private async mustReopenNonBlockingFirst (appRequest: AppRequest) {
+    if (appRequest.phase !== AppRequestPhase.COMPLETE || !this.isNonBlockingWorkflowPeriod(appRequest.periodId)) return false
+    return await this.hasReopenableNonBlocking(appRequest)
+  }
+
+  async mayReturnToOffer (appRequest: AppRequest) {
     if (this.isClosed(appRequest)) return false
     if (!this.isAcceptancePeriod(appRequest.periodId)) return false
     if (![AppRequestPhase.WORKFLOW_NONBLOCKING, AppRequestPhase.COMPLETE].includes(appRequest.phase)) return false
-    if (appRequest.phase === AppRequestPhase.COMPLETE && this.isNonBlockingWorkflowPeriod(appRequest.periodId)) return false
     if (this.isOwn(appRequest) && !this.hasControl('AppRequest', 'review_own', appRequest.tags)) return false
-    return this.hasControl('AppRequest', 'return', appRequest.tags)
+    if (!this.hasControl('AppRequest', 'return', appRequest.tags)) return false
+    return !await this.mustReopenNonBlockingFirst(appRequest)
   }
 
-  mayReturnToReview (appRequest: AppRequest) {
+  async mayReturnToReview (appRequest: AppRequest) {
     if (this.isClosed(appRequest)) return false
     if (this.isAcceptancePeriod(appRequest.periodId)) return false
     if (![AppRequestPhase.COMPLETE, AppRequestPhase.WORKFLOW_NONBLOCKING, AppRequestPhase.ACCEPTANCE].includes(appRequest.phase)) return false
     // cannot skip over acceptance phase if there is one
     if ([AppRequestPhase.WORKFLOW_NONBLOCKING, AppRequestPhase.COMPLETE].includes(appRequest.phase) && this.isAcceptancePeriod(appRequest.periodId)) return false
-    // cannot skip over non-blocking workflow if there is some
-    if (appRequest.phase === AppRequestPhase.COMPLETE && this.isNonBlockingWorkflowPeriod(appRequest.periodId)) return false
     if (this.isOwn(appRequest) && !this.hasControl('AppRequest', 'review_own', appRequest.tags)) return false
-    return this.hasControl('AppRequest', 'review', appRequest.tags)
+    if (!this.hasControl('AppRequest', 'review', appRequest.tags)) return false
+    return !await this.mustReopenNonBlockingFirst(appRequest)
   }
 
   mayCompleteRequest (appRequest: AppRequest) {
@@ -489,7 +499,7 @@ export class AppRequestService extends AuthService<AppRequest> {
     return this.hasControl('AppRequest', 'review', appRequest.tags)
   }
 
-  mayReturnToNonBlocking (appRequest: AppRequest) {
+  async mayReturnToNonBlocking (appRequest: AppRequest) {
     if (this.isClosed(appRequest)) return false
     if (!this.isNonBlockingWorkflowPeriod(appRequest.periodId)) return false
     // available once the non-blocking workflow is finished, so a reviewer can reopen it to fix an
@@ -497,7 +507,8 @@ export class AppRequestService extends AuthService<AppRequest> {
     const nonBlockingFinished = appRequest.phase === AppRequestPhase.COMPLETE || (appRequest.phase === AppRequestPhase.WORKFLOW_NONBLOCKING && appRequest.readyToComplete)
     if (!nonBlockingFinished) return false
     if (this.isOwn(appRequest) && !this.hasControl('AppRequest', 'review_own', appRequest.tags)) return false
-    return this.hasControl('AppRequest', 'review', appRequest.tags)
+    if (!this.hasControl('AppRequest', 'review', appRequest.tags)) return false
+    return await this.hasReopenableNonBlocking(appRequest)
   }
 
   mayAcceptOffer (appRequest: AppRequest) {
@@ -703,21 +714,30 @@ export class AppRequestService extends AuthService<AppRequest> {
 
   async completeReview (appRequest: AppRequest) {
     const nextPhase = this.reviewCompleteNextPhase(appRequest.periodId)
+    const activity: ActivityEntry[] = [{ action: 'Completed', description: `Review, advanced to ${phaseNames[nextPhase]}` }]
     return await this.phaseChange(appRequest,
       async () => {
         if (!this.mayCompleteReview(appRequest)) throw new Error('You may not complete review of this app request.')
       },
       async () => {
         await appRequestMakeOffer(appRequest.internalId, nextPhase)
+        await this.noteAutoCompleted(appRequest, nextPhase, activity)
       },
-      { action: 'Completed', description: `Review, advanced to ${phaseNames[nextPhase]}` }
+      activity
     )
+  }
+
+  /** entering non-blocking workflow completes the request at once when no program has a stage open there */
+  private async noteAutoCompleted (appRequest: AppRequest, nextPhase: AppRequestPhase, activity: ActivityEntry[]) {
+    if (nextPhase !== AppRequestPhase.WORKFLOW_NONBLOCKING) return
+    const [after] = await getAppRequests({ internalIds: [appRequest.internalId] })
+    if (after?.phase === AppRequestPhase.COMPLETE) activity.push({ action: 'Completed', description: AUTO_COMPLETED_REQUEST })
   }
 
   async returnToReview (appRequest: AppRequest) {
     return await this.phaseChange(appRequest,
       async () => {
-        if (!this.mayReturnToReview(appRequest)) throw new Error('You may not return this app request to the review phase.')
+        if (!await this.mayReturnToReview(appRequest)) throw new Error('You may not return this app request to the review phase.')
       },
       async () => {
         await appRequestReturnToReview(appRequest.internalId)
@@ -729,7 +749,7 @@ export class AppRequestService extends AuthService<AppRequest> {
   async returnToOffer (appRequest: AppRequest) {
     return await this.phaseChange(appRequest,
       async () => {
-        if (!this.mayReturnToOffer(appRequest)) throw new Error('You may not reverse this offer.')
+        if (!await this.mayReturnToOffer(appRequest)) throw new Error('You may not reverse this offer.')
       },
       async () => {
         await appRequestReturnToOffer(appRequest.internalId)
@@ -820,14 +840,16 @@ export class AppRequestService extends AuthService<AppRequest> {
       ? AppRequestPhase.WORKFLOW_NONBLOCKING
       : AppRequestPhase.COMPLETE
 
+    const activity: ActivityEntry[] = [{ action: 'Accepted', description: 'Offer' }]
     return await this.phaseChange(appRequest,
       async () => {
         if (!this.mayAcceptOffer(appRequest)) throw new Error('You may not accept an offer on this app request.')
       },
       async () => {
         await acceptOffer(appRequest.internalId, nextPhase, dataVersion)
+        await this.noteAutoCompleted(appRequest, nextPhase, activity)
       },
-      { action: 'Accepted', description: 'Offer' }
+      activity
     )
   }
 
@@ -846,7 +868,7 @@ export class AppRequestService extends AuthService<AppRequest> {
   async returnToNonBlocking (appRequest: AppRequest) {
     return await this.phaseChange(appRequest,
       async () => {
-        if (!this.mayReturnToNonBlocking(appRequest)) throw new Error('You may not return this app request to non-blocking workflow.')
+        if (!await this.mayReturnToNonBlocking(appRequest)) throw new Error('You may not return this app request to non-blocking workflow.')
       },
       async () => {
         await appRequestReturnToNonBlocking(appRequest.internalId)

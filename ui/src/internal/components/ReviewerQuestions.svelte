@@ -213,13 +213,21 @@
     return await confirmationStore.confirm(lines.join(' '), { title: `Complete review of "${application.title}"?`, yesText: 'Complete and notify applicant', noText: 'Cancel' })
   }
 
+  // the request completes with its last program
+  async function confirmFinalizeRequest () {
+    const appRequestWord = uiRegistry.getWord('appRequest').toLowerCase()
+    return await confirmationStore.confirm(
+      `This is the last program, so completing it finalizes the ${appRequestWord}. Its program tasks are then locked; use 'Reopen program tasks' in the Actions menu to edit them again.`,
+      { title: `Complete "${application.title}" and finalize the ${appRequestWord}?`, yesText: 'Complete and finalize', noText: 'Cancel' }
+    )
+  }
+
   async function advanceWorkflow () {
     if (finalToReviewComplete && !await confirmReleaseReview()) return
     loading = true
     const response = await api.advanceWorkflow(application.id)
     await invalidateAll()
     if (basicRequestData?.actions.completeReview) return await appRequestPhaseChange('completeReview')
-    if (basicRequestData?.actions.completeRequest) return await appRequestPhaseChange('completeRequest')
     loading = false
     if (!response.success) {
       toasts.add({
@@ -257,6 +265,8 @@
   // marking a program complete locks its non-blocking answers, reopening unlocks them. Neither touches the request itself,
   // which waits for its own Complete action, so unlike advanceWorkflow nothing is chained on afterwards.
   async function setProgramComplete (complete: boolean) {
+    // read before the mutation: the reload changes what it is derived from
+    const finalized = complete && finalizesRequest
     loading = true
     const response = complete ? await api.completeApplication(application.id) : await api.reopenApplication(application.id)
     await invalidateAll()
@@ -270,7 +280,7 @@
     } else {
       toasts.add({
         type: 'success',
-        message: complete ? 'Program completed.' : 'Program reopened for editing.'
+        message: finalized ? `Program completed. ${uiRegistry.getWord('appRequest')} finalized.` : complete ? 'Program completed.' : 'Program reopened for editing.'
       })
     }
   }
@@ -341,6 +351,9 @@
     !application.workflowStage && !!basicRequestData?.actions.completeReview
   $: completesRequestReview = finalCompleteReview || appRequest.applications.every(a => a.id === application.id ||
     a.phase === 'REVIEW_COMPLETE' || a.phase === 'COMPLETE' || a.ineligiblePhase === 'PREQUAL' || a.ineligiblePhase === 'QUALIFICATION')
+  // marking the last program complete in non-blocking workflow completes the request with it (the API does both)
+  $: finalizesRequest = !selfClosing && application.phase === 'READY_TO_COMPLETE' &&
+    appRequest.applications.every(a => a.id === application.id || a.phase === 'COMPLETE')
   $: finalReverse = selfClosing && application.phase === 'REVIEW_COMPLETE' && !!application.actions?.reverseWorkflow
   let completionState: 'notready' | 'ready' | 'complete'
   $: completionState = isProgramComplete(application)
@@ -364,7 +377,10 @@
   })
 
   async function completeProgram () {
-    if (!selfClosing) return await setProgramComplete(true)
+    if (!selfClosing) {
+      if (finalizesRequest && !await confirmFinalizeRequest()) return
+      return await setProgramComplete(true)
+    }
     if (finalAdvance) return await advanceWorkflow()
     if (!await confirmReleaseReview()) return
     loading = true

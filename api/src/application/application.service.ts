@@ -1,5 +1,5 @@
 import { OneToManyLoader, PrimaryKeyLoader } from 'dataloader-factory'
-import { rescindApplication, restoreApplication, advanceWorkflow, completeApplication, reopenApplication, isPresubmissionIneligible, nonBlockingSunsetReached, appConfig, Application, ApplicationPhase, ApplicationRescindedStatus, ApplicationStatus, AppRequest, AppRequestPhase, AppRequestService, AppRequestStatus, IneligiblePhases, AppRequestStatusDB, appRequestTransaction, AuthService, evaluateAppRequest, getApplications, PeriodWorkflowStage, programRegistry, ProgramService, reverseWorkflow, ValidatedAppRequestResponse, WorkflowStage } from '../internal.js'
+import { rescindApplication, restoreApplication, advanceWorkflow, completeApplication, reopenApplication, completeRequestIfFinished, AUTO_COMPLETED_REQUEST, isPresubmissionIneligible, nonBlockingSunsetReached, appConfig, Application, ApplicationPhase, ApplicationRescindedStatus, ApplicationStatus, AppRequest, AppRequestPhase, AppRequestService, AppRequestStatus, IneligiblePhases, AppRequestStatusDB, appRequestTransaction, AuthService, evaluateAppRequest, getApplications, PeriodWorkflowStage, programRegistry, ProgramService, reverseWorkflow, ValidatedAppRequestResponse, WorkflowStage } from '../internal.js'
 import { BaseService } from '@txstate-mws/graphql-server'
 import { isBlank } from 'txstate-utils'
 import { applicationPhaseNotifications, applicationBenefitRescindRestoreNotifications } from '../util/notifications.js'
@@ -314,15 +314,18 @@ export class ApplicationService extends AuthService<Application> {
   }
 
   private async changeCompletion (application: Application, action: string, description: string, change: (db: Parameters<Parameters<typeof appRequestTransaction>[1]>[0]) => Promise<void>) {
-    await appRequestTransaction(application.appRequestInternalId, async db => {
+    const requestCompleted = await appRequestTransaction<boolean>(application.appRequestInternalId, async db => {
       await change(db)
       await evaluateAppRequest(application.appRequestInternalId, db)
+      // marking the last program complete finishes the request with it
+      return await completeRequestIfFinished(application.appRequestInternalId, db)
     })
     this.loaders.clear()
     const resp = new ValidatedAppRequestResponse({ success: true, messages: [] })
     resp.appRequest = await this.svc(AppRequestService).findByInternalId(application.appRequestInternalId)
     const newApplication = (await this.findByInternalId(application.internalId))!
     await this.svc(AppRequestService).recordActivity(resp.appRequest!.internalId, action, { description })
+    if (requestCompleted) await this.svc(AppRequestService).recordActivity(resp.appRequest!.internalId, 'Completed', { description: AUTO_COMPLETED_REQUEST })
     if (resp.appRequest?.status !== application.appRequestComputedStatus) await appConfig.hooks?.appRequestStatus?.(this.ctx, resp.appRequest!, application.appRequestComputedStatus)
     if (application.phase !== newApplication.phase) {
       await appConfig.hooks?.applicationPhase?.(this.ctx, resp.appRequest!, newApplication.programKey, application.phase)

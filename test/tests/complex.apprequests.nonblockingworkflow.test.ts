@@ -106,32 +106,39 @@ test.describe.serial('Non-blocking workflow is owed by an application denied in 
     await expectRefused(reviewerRequest.graphql, 'advanceWorkflow', applicationAction('advanceWorkflow'), { applicationId: application(state, cat).id })
   })
 
-  test('Reviewer - marking the program complete locks its non-blocking answers and leaves the request waiting', async ({ reviewerRequest }) => {
+  test('Reviewer - marking the last program complete locks its non-blocking answers and completes the request with it', async ({ reviewerRequest }) => {
     let state = await getState(reviewerRequest.graphql, appRequestId)
     const catId = application(state, cat).id
     await expectAction(reviewerRequest.graphql, 'completeApplication', applicationAction('completeApplication'), { applicationId: catId })
     state = await getState(reviewerRequest.graphql, appRequestId)
     expect(application(state, cat).phase).toEqual('COMPLETE')
     expect(application(state, cat).actions.completeApplication).toEqual(false)
-    expect(application(state, cat).actions.reopenApplication).toEqual(true)
+    // the request is complete, so the program is reopened through the request, not on its own
+    expect(application(state, cat).actions.reopenApplication).toEqual(false)
     const prompt = requirement(state, cat, 'confirm_cat_microchip_service_workflow_req').prompts.find(p => p.key === 'confirm_cat_microchip_service_prompt')!
     expect(prompt.actions.update).toEqual(false)
     await expectRefused(reviewerRequest.graphql, 'updatePrompt', updatePromptMutation, { promptId: prompt.id, data: promptMapReviewerNonBlocking.get(prompt.key)!.values().next().value })
-    // the request itself has not moved: it now only waits for its own Complete
-    expect(state.phase).toEqual('WORKFLOW_NONBLOCKING')
-    expect(state.actions.completeRequest).toEqual(true)
+    // every program is complete, so the request completed in the same step: there is no separate finalize
+    expect(state.phase).toEqual('COMPLETE')
+    expect(state.actions.completeRequest).toEqual(false)
+    await expectRefused(reviewerRequest.graphql, 'completeRequest', requestAction('completeRequest'), { appRequestId })
+    // the cat program has a stage to reopen, so review is reached by stepping back through it
+    expect(state.actions.returnToNonBlocking).toEqual(true)
+    expect(state.actions.returnToOffer).toEqual(false)
   })
 
-  test('Reviewer - reopening the program makes its non-blocking answers editable again and holds the request', async ({ reviewerRequest }) => {
-    let state = await getState(reviewerRequest.graphql, appRequestId)
-    const catId = application(state, cat).id
-    await expectAction(reviewerRequest.graphql, 'reopenApplication', applicationAction('reopenApplication'), { applicationId: catId })
-    state = await getState(reviewerRequest.graphql, appRequestId)
+  test('Reviewer - reopening program tasks makes the non-blocking answers editable again and holds the request', async ({ reviewerRequest }) => {
+    await expectAction(reviewerRequest.graphql, 'returnToNonBlocking', requestAction('returnToNonBlocking'), { appRequestId })
+    const state = await getState(reviewerRequest.graphql, appRequestId)
+    expect(state.phase).toEqual('WORKFLOW_NONBLOCKING')
     expect(application(state, cat).phase).toEqual('READY_TO_COMPLETE')
     const prompt = requirement(state, cat, 'confirm_cat_microchip_service_workflow_req').prompts.find(p => p.key === 'confirm_cat_microchip_service_prompt')!
     expect(prompt.actions.update).toEqual(true)
     await expectAction(reviewerRequest.graphql, 'updatePrompt', updatePromptMutation, { promptId: prompt.id, data: promptMapReviewerNonBlocking.get(prompt.key)!.values().next().value })
     expect(state.actions.completeRequest).toEqual(false)
+    // the non-blocking workflow is no longer finished, so there is nothing for the request-level reopen to undo
+    expect(state.actions.returnToNonBlocking).toEqual(false)
+    await expectRefused(reviewerRequest.graphql, 'returnToNonBlocking', requestAction('returnToNonBlocking'), { appRequestId })
     // a program that completed on its own was never marked, so it cannot be reopened
     await expectRefused(reviewerRequest.graphql, 'reopenApplication', applicationAction('reopenApplication'), { applicationId: application(state, dog).id })
   })
@@ -162,9 +169,6 @@ test.describe.serial('Non-blocking workflow is owed by an application denied in 
     let state = await getState(reviewerRequest.graphql, appRequestId)
     await expectAction(reviewerRequest.graphql, 'completeApplication', applicationAction('completeApplication'), { applicationId: application(state, cat).id })
     state = await getState(reviewerRequest.graphql, appRequestId)
-    expect(state.actions.completeRequest).toEqual(true)
-    await expectAction(reviewerRequest.graphql, 'completeRequest', requestAction('completeRequest'), { appRequestId })
-    state = await getState(reviewerRequest.graphql, appRequestId)
     expect(state.phase).toEqual('COMPLETE')
     // one accepted application makes the request ACCEPTED; the denied ones must not drag it to NOT_ACCEPTED
     expect(state.status).toEqual('ACCEPTED')
@@ -173,6 +177,20 @@ test.describe.serial('Non-blocking workflow is owed by an application denied in 
       expect(app.actions.reopenApplication, app.programKey).toEqual(false)
     }
     expect(requirement(state, cat, 'confirm_cat_microchip_service_workflow_req').prompts.find(p => p.key === 'confirm_cat_microchip_service_prompt')?.actions.update).toEqual(false)
+  })
+
+  test('Reviewer - reopening program tasks on the completed request reopens only the program with a non-blocking stage', async ({ reviewerRequest }) => {
+    let state = await getState(reviewerRequest.graphql, appRequestId)
+    expect(state.actions.returnToNonBlocking).toEqual(true)
+    await expectAction(reviewerRequest.graphql, 'returnToNonBlocking', requestAction('returnToNonBlocking'), { appRequestId })
+    state = await getState(reviewerRequest.graphql, appRequestId)
+    expect(state.phase).toEqual('WORKFLOW_NONBLOCKING')
+    expect(application(state, cat).phase).toEqual('READY_TO_COMPLETE')
+    for (const other of state.applications.filter(a => a.programKey !== cat)) expect(other.phase, other.programKey).toEqual('COMPLETE')
+    expect(requirement(state, cat, 'confirm_cat_microchip_service_workflow_req').prompts.find(p => p.key === 'confirm_cat_microchip_service_prompt')?.actions.update).toEqual(true)
+    // a program is open again, so the action has nothing more to do until it is marked complete
+    expect(state.actions.returnToNonBlocking).toEqual(false)
+    expect(state.actions.completeRequest).toEqual(false)
   })
 })
 
