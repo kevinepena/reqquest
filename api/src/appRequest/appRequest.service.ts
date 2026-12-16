@@ -13,7 +13,7 @@ import {
   AppRequestPhase, appRequestReturnToOffer, appRequestReturnToReview, promptRegistry,
   PaginationInfoWithTotalItems, Pagination, appRequestComplete, appRequestReturnToNonBlocking,
   countAppRequests, countAppRequestApplicants, getApplications, allApplicationsAutoCompleted, isPresubmissionIneligible, ApplicationPhase, programRegistry,
-  promptInCorrectionSet, correctionNeedsReturn, appRequestRequestCorrections, getLastApplicantSaveSinceRelease, correctionsRequestedActivity, RequirementPromptServiceInternal, MailService,
+  promptInCorrectionSet, correctionNeedsReturn, correctsInPlace, correctionConfirmOnly, isApplicantCorrectable, appRequestRequestCorrections, getLastApplicantSaveSinceRelease, correctionsRequestedActivity, RequirementPromptServiceInternal, MailService,
   CORRECTION_CONFIRM_REASON, CorrectionState, appRequestReclaim, getReclaimOutcome, ReclaimOutcome, ReclaimNeedsConfirmationError, type Application, type CorrectionOutstanding, type RequirementPrompt
 } from '../internal.js'
 import { applicationPhaseNotifications, appRequestCreatedNotifications, appRequestNotifications } from '../util/notifications.js'
@@ -57,6 +57,16 @@ const activityByAppReqLoader = new OneToManyLoader({
 
 function rowNeedsReturn (p: RequirementPrompt) {
   return correctionNeedsReturn(p, p.requirementStatus, { phase: p.applicationPhase, workflowStageKey: p.applicationWorkflowStage })
+}
+
+function rowInCorrectionSet (p: RequirementPrompt) {
+  return promptInCorrectionSet(p, p.requirementStatus, { phase: p.applicationPhase, workflowStageKey: p.applicationWorkflowStage })
+}
+
+// An invalidated applicant answer too broad to correct in place. The same test RequirementPromptService.getCorrectionsCaused
+// uses for `requiresReturn`, so what a reviewer is told under their answer and what the request reports cannot disagree.
+function rowInvalidatedNeedsReturn (p: RequirementPrompt) {
+  return p.invalidated && isApplicantCorrectable(p.requirementType) && !correctsInPlace(p.key) && !correctionConfirmOnly(p)
 }
 
 export class AppRequestServiceInternal extends BaseService<AppRequest> {
@@ -380,7 +390,16 @@ export class AppRequestService extends AuthService<AppRequest> {
   async correctionSet (appRequest: AppRequest): Promise<RequirementPrompt[]> {
     if (appRequest.phase !== AppRequestPhase.SUBMITTED || this.isClosed(appRequest)) return []
     const prompts = await this.svc(RequirementPromptServiceInternal).findByAppRequest(appRequest)
-    return prompts.filter(p => promptInCorrectionSet(p, p.requirementStatus, { phase: p.applicationPhase, workflowStageKey: p.applicationWorkflowStage }))
+    return prompts.filter(rowInCorrectionSet)
+  }
+
+  // Invalidated answers that need a return but that the correction set leaves out (out of reach, moot, locked or past
+  // review). Reviewer-facing only: they are reported as NEEDS_RETURN and block a targeted release, and change nothing
+  // about what the applicant may save.
+  async returnOnlyRows (appRequest: AppRequest): Promise<RequirementPrompt[]> {
+    if (appRequest.phase !== AppRequestPhase.SUBMITTED || this.isClosed(appRequest)) return []
+    const prompts = await this.svc(RequirementPromptServiceInternal).findByAppRequest(appRequest)
+    return prompts.filter(p => rowInvalidatedNeedsReturn(p) && !rowInCorrectionSet(p))
   }
 
   async mayRequestCorrections (appRequest: AppRequest) {
@@ -390,7 +409,8 @@ export class AppRequestService extends AuthService<AppRequest> {
     if (!this.mayRequestCorrectionsEver(appRequest)) return false
     const set = await this.correctionSet(appRequest)
     // an answer too broad to correct in place needs the request returned, showing the rest would leave its program held anyway
-    return set.length > 0 && !set.some(rowNeedsReturn)
+    if (!set.length || set.some(rowNeedsReturn)) return false
+    return (await this.returnOnlyRows(appRequest)).length === 0
   }
 
   mayViewCorrections (appRequest: AppRequest) {
@@ -400,7 +420,8 @@ export class AppRequestService extends AuthService<AppRequest> {
   async getCorrectionsOutstanding (appRequest: AppRequest): Promise<CorrectionOutstanding[]> {
     if (!this.mayViewAsReviewer(appRequest)) return []
     const rows = await this.correctionSet(appRequest)
-    if (!rows.length) return []
+    const returnOnly = await this.returnOnlyRows(appRequest)
+    if (!rows.length && !returnOnly.length) return []
     const applications = await this.svc(ApplicationService).findByAppRequest(appRequest)
     const outstanding = new Map<string, CorrectionOutstanding>()
     for (const row of rows) {
@@ -416,6 +437,10 @@ export class AppRequestService extends AuthService<AppRequest> {
       }
       const title = applications.find(a => a.internalId === row.applicationInternalId)?.title
       if (title && !entry.programsHeld.includes(title)) entry.programsHeld.push(title)
+    }
+    // these hold no program - that is why they are outside the correction set
+    for (const row of returnOnly) {
+      if (!outstanding.has(row.key)) outstanding.set(row.key, { promptKey: row.key, title: row.title, state: CorrectionState.NEEDS_RETURN, reason: row.invalidatedReason, programsHeld: [] })
     }
     return Array.from(outstanding.values())
   }

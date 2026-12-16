@@ -11,8 +11,8 @@
 
   export let basicRequestData: NonNullable<BasicRequestData>
 
-  const stateLabels = {
-    NOT_CORRECTED: 'not corrected yet',
+  // NOT_CORRECTED has no label: a listed question is by definition still outstanding, since a corrected one drops off the list
+  const stateLabels: Record<string, string | undefined> = {
     UNANSWERED: 'follow-up question not answered yet',
     NEEDS_CONFIRMATION: 'earlier answer not confirmed yet',
     NEEDS_RETURN: 'needs the request returned to the applicant'
@@ -29,7 +29,7 @@
   <!-- the same label/value grid as the notice under a reviewer answer in ReviewerQuestions.svelte -->
   <div class="corrections-outstanding-detail">
     <span class="corrections-outstanding-label">{items.length > 1 ? 'Questions' : 'Question'} requiring attention: </span>
-    <div class="corrections-outstanding-item">{items.map(item => showState ? `${item.title}: ${stateLabels[item.state]}` : item.title).join(', ')}</div>
+    <div class="corrections-outstanding-item">{items.map(item => showState && stateLabels[item.state] ? `${item.title}: ${stateLabels[item.state]}` : item.title).join(', ')}</div>
   </div>
 {/snippet}
 
