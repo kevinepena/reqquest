@@ -5,7 +5,7 @@
   import Edit from 'carbon-icons-svelte/lib/Edit.svelte'
   import SidePanelOpenFilled from 'carbon-icons-svelte/lib/SidePanelOpenFilled.svelte'
   import { enumPromptVisibility, enumRequirementStatus, enumRequirementType, PromptIndicators, statusReasonsToFeedback, statusReasonsToFieldFeedback, phaseChangeSuccessMessage, type PhaseChangeMutations, type StatusReason } from '@reqquest/ui'
-  import { sharedPromptBlockers, correctionHoldSummary, correctionReturnSummary, DEFAULT_INVALIDATED_REASON, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, isProgramComplete, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
+  import { sharedPromptBlockers, correctionReturnSummary, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, isProgramComplete, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
   import { FormInlineNotification, Panel, PanelFormDialog, TagSet, UISHELL_STICKY_CONTEXT, type UIShellStickyStore } from '@txstate-mws/carbon-svelte'
   import { InlineNotification, Tooltip } from 'carbon-components-svelte'
   import { uiRegistry } from '$local';
@@ -446,17 +446,16 @@
               {#if prompt.correctionsCaused.length && !prompt.invalidated}
                 {@const returnSummary = correctionReturnSummary(prompt.correctionsCaused)}
                 <InlineNotification class="corrections-caused" kind="warning" title={returnSummary ? 'Return to applicant required' : 'Correction required from the applicant'} lowContrast hideCloseButton>
+                  <!-- not a nested dl the page's own dl.prompts styles every dt/dd beneath it -->
                   <div class="corrections-caused-detail">
-                    {#each prompt.correctionsCaused as correction (correction.promptKey)}
-                      <div>{correction.title}: {correction.reason ?? DEFAULT_INVALIDATED_REASON}</div>
-                    {/each}
-                    <div>{correctionHoldSummary(prompt.correctionsCaused, application.title)}</div>
-                    {#if returnSummary}
-                      <div>{returnSummary}</div>
-                    {:else}
-                      <div>{basicRequestData?.correctionsRequestedAt ? 'The applicant has been asked to correct this.' : 'The applicant has not been told yet.'}</div>
-                    {/if}
+                    <span class="corrections-caused-label">{prompt.correctionsCaused.length > 1 ? 'Questions' : 'Question'}</span>
+                    <div class="corrections-caused-prompt">{prompt.correctionsCaused.map(c => c.title).join(', ')}</div>
+                    <span class="corrections-caused-label">Applicant</span>
+                    <div>{returnSummary ? 'Must be returned to correct' : basicRequestData?.correctionsRequestedAt ? 'Asked to correct' : 'Not told yet'}</div>
                   </div>
+                  {#if returnSummary}
+                    <div class="corrections-caused-note">{returnSummary}</div>
+                  {/if}
                 </InlineNotification>
               {/if}
             {/snippet}
@@ -684,9 +683,22 @@
     border-bottom: 1px solid var(--cds-border-subtle);
     padding: 1rem 15px;
   }
-  /* the notification lays its text out in a wrapping row; the list of corrections takes a row of its own under the title */
   .corrections-caused-detail {
     flex-basis: 100%;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 1rem;
+    row-gap: 0.25rem;
+    margin-top: 0.25rem;
+    font-size: 0.875rem;
+    line-height: 1.4;
+  }
+  .corrections-caused-label {
+    color: var(--cds-text-secondary);
+  }
+  .corrections-caused-note {
+    flex-basis: 100%;
+    margin-top: 0.5rem;
     font-size: 0.875rem;
     line-height: 1.4;
   }
