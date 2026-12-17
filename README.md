@@ -374,7 +374,7 @@ satisfied only needs to be advanced through again.
   On the reviewer screen the "Complete program tasks" panel finishes every program. Where this phase applies its
   "Complete program" button runs `completeApplication`. Where it is skipped (the application's
   `completesAfterNonBlocking` is false) nothing follows the last review or blocking workflow step, so the same
-  button performs that final `advanceWorkflow` in place of the section's "Mark complete", and "Edit program" reverses it.
+  button performs that final `advanceWorkflow` in place of the section's "Mark review complete", and "Edit program" reverses it.
 
   While a program is not ready, the panel also lists the questions it is waiting on that are asked on another
   program: a requirement of its own is PENDING on a prompt it reads through `promptKeysNoDisplay`, so nothing on
@@ -685,6 +685,23 @@ Saving an answer takes it out of the set, so each prompt is answered once and is
 reviewer's again. The applicant's change invalidates the reviewer's check in the usual way, which is
 how the reviewer comes to look at it again. When nothing is left in the set the release closes by
 itself; if the reviewer rejects the correction, it has to be released again.
+
+#### Continuing without a correction
+An invalidated applicant answer holds every program that reaches it until the applicant corrects it. When
+that is never going to happen - typically after a request was returned and then reclaimed - a reviewer with the
+`AppRequest.set_correction_requirement` control can change the correction from **required**, in the notice under
+the reviewer answer that caused it (`setCorrectionRequirement` in the API), to one of:
+
+- **not required** - the reviewer no longer needs the correction. The notice turns from a warning to information.
+- **never received** - the applicant was asked and did not supply it. The notice stays a warning. Offered only
+  once the applicant has been told about the correction, by "Request corrections from applicant" or by a return
+  to the applicant that showed it to them.
+
+Both have the same effect: the answer stays marked as sent back, so the history is kept, but it no longer holds
+anything, the applicant is not asked about it, and a targeted release left with nothing in it closes. The program
+then moves on with whatever status the answers on file produce. Each change is written to the request's activity
+log as "Marked" with what it was marked as. The setting survives a return to the applicant and a reclaim, can be
+changed again while the request is in review, and starts over as required if the answer is sent back again.
 
 #### What a correction can set off
 A requirement's `resolve` only sees the answers to its own prompts and the statuses of earlier

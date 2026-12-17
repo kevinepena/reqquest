@@ -13,7 +13,7 @@ import {
   AppRequestPhase, appRequestReturnToOffer, appRequestReturnToReview, promptRegistry,
   PaginationInfoWithTotalItems, Pagination, appRequestComplete, appRequestReturnToNonBlocking,
   AUTO_COMPLETED_REQUEST, countAppRequests, countAppRequestApplicants, getApplications, allApplicationsAutoCompleted, isPresubmissionIneligible, ApplicationPhase, programRegistry,
-  promptInCorrectionSet, correctionNeedsReturn, correctsInPlace, correctionConfirmOnly, isApplicantCorrectable, appRequestRequestCorrections, getLastApplicantSaveSinceRelease, correctionsRequestedActivity, RequirementPromptServiceInternal, MailService,
+  promptInCorrectionSet, correctionNeedsReturn, correctsInPlace, correctionConfirmOnly, isApplicantCorrectable, appRequestRequestCorrections, appRequestSetCorrectionRequirement, CorrectionRequirement, getLastApplicantSaveSinceRelease, correctionsRequestedActivity, RequirementPromptServiceInternal, MailService,
   CORRECTION_CONFIRM_REASON, CorrectionState, appRequestReclaim, getReclaimOutcome, ReclaimOutcome, ReclaimNeedsConfirmationError, type Application, type CorrectionOutstanding, type RequirementPrompt
 } from '../internal.js'
 import { applicationPhaseNotifications, appRequestCreatedNotifications, appRequestNotifications } from '../util/notifications.js'
@@ -59,6 +59,13 @@ function rowNeedsReturn (p: RequirementPrompt) {
   return correctionNeedsReturn(p, p.requirementStatus, { phase: p.applicationPhase, workflowStageKey: p.applicationWorkflowStage })
 }
 
+// how each choice reads in the activity log, after the action "Marked" and before the question's title
+const correctionRequirementActivity: Record<CorrectionRequirement, string> = {
+  [CorrectionRequirement.REQUIRED]: 'Correction required',
+  [CorrectionRequirement.NOT_REQUIRED]: 'Correction not required',
+  [CorrectionRequirement.NEVER_RECEIVED]: 'Correction never received'
+}
+
 function rowInCorrectionSet (p: RequirementPrompt) {
   return promptInCorrectionSet(p, p.requirementStatus, { phase: p.applicationPhase, workflowStageKey: p.applicationWorkflowStage })
 }
@@ -66,7 +73,7 @@ function rowInCorrectionSet (p: RequirementPrompt) {
 // An invalidated applicant answer too broad to correct in place. The same test RequirementPromptService.getCorrectionsCaused
 // uses for `requiresReturn`, so what a reviewer is told under their answer and what the request reports cannot disagree.
 function rowInvalidatedNeedsReturn (p: RequirementPrompt) {
-  return p.invalidated && isApplicantCorrectable(p.requirementType) && !correctsInPlace(p.key) && !correctionConfirmOnly(p)
+  return p.invalidated && p.correctionRequired && isApplicantCorrectable(p.requirementType) && !correctsInPlace(p.key) && !correctionConfirmOnly(p)
 }
 
 export class AppRequestServiceInternal extends BaseService<AppRequest> {
@@ -384,6 +391,12 @@ export class AppRequestService extends AuthService<AppRequest> {
   mayRequestCorrectionsEver (appRequest: AppRequest) {
     if (this.isOwn(appRequest) && !this.hasControl('AppRequest', 'review_own', appRequest.tags)) return false
     return this.hasControl('AppRequest', 'request_corrections', appRequest.tags)
+  }
+
+  maySetCorrectionRequirement (appRequest: AppRequest) {
+    if (this.isClosed(appRequest) || appRequest.phase !== AppRequestPhase.SUBMITTED) return false
+    if (this.isOwn(appRequest) && !this.hasControl('AppRequest', 'review_own', appRequest.tags)) return false
+    return this.hasControl('AppRequest', 'set_correction_requirement', appRequest.tags)
   }
 
   // The prompts the applicant could act on if corrections were released or can, when they are.
@@ -819,7 +832,7 @@ export class AppRequestService extends AuthService<AppRequest> {
     if (!await this.mayRequestCorrections(appRequest)) throw new Error('You may not request corrections on this app request.')
     const response = new ValidatedAppRequestResponse()
     const released = await this.correctionSet(appRequest)
-    await appRequestRequestCorrections(appRequest.internalId)
+    await appRequestRequestCorrections(appRequest.internalId, [...new Set(released.filter(p => !rowNeedsReturn(p)).map(p => p.key))])
     await this.recordActivity(appRequest.internalId, correctionsRequestedActivity.action, { description: correctionsRequestedActivity.description })
     this.loaders.clear()
     response.appRequest = (await this.findById(appRequest.id))!
@@ -832,6 +845,23 @@ export class AppRequestService extends AuthService<AppRequest> {
     } catch (err) {
       console.error(err)
     }
+    return response
+  }
+
+  async setCorrectionRequirement (appRequest: AppRequest, promptKey: string, requirement: CorrectionRequirement) {
+    if (!this.maySetCorrectionRequirement(appRequest)) throw new Error('You may not change whether corrections are required on this app request.')
+    const prompts = await this.svc(RequirementPromptServiceInternal).findByAppRequest(appRequest)
+    const row = prompts.find(p => p.key === promptKey && p.invalidated && isApplicantCorrectable(p.requirementType))
+    if (!row) throw new Error('That answer is not awaiting a correction from the applicant. Reload the page to see its current state.')
+    // "never received" claims the applicant was asked, so it has to be true
+    if (requirement === CorrectionRequirement.NEVER_RECEIVED && !row.correctionNotifiedAt) throw new Error('The applicant has not been told about this correction yet, so it cannot be marked never received.')
+    const response = new ValidatedAppRequestResponse()
+    if (row.correctionRequirement !== requirement) {
+      await appRequestSetCorrectionRequirement(appRequest.internalId, promptKey, requirement)
+      await this.recordActivity(appRequest.internalId, 'Marked', { description: `${correctionRequirementActivity[requirement]}: ${row.title}` })
+      this.loaders.clear()
+    }
+    response.appRequest = (await this.findById(appRequest.id))!
     return response
   }
 

@@ -2,7 +2,7 @@ import { BaseService } from '@txstate-mws/graphql-server'
 import { OneToManyLoader, PrimaryKeyLoader } from 'dataloader-factory'
 import { equal, Cache } from 'txstate-utils'
 import {
-  AppRequestService, ApplicationRequirement, AuthService, Prompt, RequirementPrompt, promptRegistry,
+  AppRequestService, ApplicationRequirement, AuthService, Prompt, RequirementPrompt, CorrectionRequirement, promptRegistry,
   getRequirementPrompts, ValidatedAppRequestResponse, getPeriodPrompts, PeriodPrompt,
   requirementRegistry, AppRequestStatusDB, AppRequest, updateAppRequestData, getAppRequests,
   getAppRequestData, appRequestTransaction, recordAppRequestActivity, appConfig, AppRequestData,
@@ -351,7 +351,7 @@ export class RequirementPromptService extends AuthService<RequirementPrompt> {
     const applications = await this.svc(ApplicationService).findByAppRequest(appRequest)
     const corrections = new Map<string, CorrectionCaused>()
     for (const row of caused) {
-      if (!corrections.has(row.key)) corrections.set(row.key, { promptKey: row.key, title: row.title, reason: row.invalidatedReason, holdsApplication: false, otherProgramsHeld: [], requiresReturn: !correctsInPlace(row.key) })
+      if (!corrections.has(row.key)) corrections.set(row.key, { promptKey: row.key, title: row.title, reason: row.invalidatedReason, holdsApplication: false, otherProgramsHeld: [], requiresReturn: !correctsInPlace(row.key), requirement: row.correctionRequirement, applicantNotifiedAt: row.correctionNotifiedAt })
       if (!row.awaitingCorrection) continue
       const correction = corrections.get(row.key)!
       if (row.applicationInternalId === prompt.applicationInternalId) correction.holdsApplication = true
@@ -435,6 +435,8 @@ export class RequirementPromptService extends AuthService<RequirementPrompt> {
 
   removeProperties (prompt: RequirementPrompt) {
     if (this.mayViewAsReviewer(prompt)) return prompt
+    // a correction the reviewer decided not to require is never put to the applicant, in any phase
+    if (prompt.invalidated && !prompt.correctionRequired) return this.withoutInvalidation(prompt)
     if (
       inApplicantEditPhase(prompt)
       && statusVisibleToApplicant(prompt.applicationPhase, prompt.appRequestDbPhase)
@@ -442,11 +444,17 @@ export class RequirementPromptService extends AuthService<RequirementPrompt> {
     ) return prompt
     // released corrections: the applicant has to see what was invalidated and why, even though the request is in review
     if (this.isOwn(prompt) && prompt.correctionsRequested && prompt.appRequestDbPhase === AppRequestPhase.SUBMITTED && preSubmitTypes.has(prompt.requirementType)) return prompt
+    return this.withoutInvalidation(prompt)
+  }
+
+  protected withoutInvalidation (prompt: RequirementPrompt) {
     const newPrompt = RequirementPrompt.clone(prompt)
     newPrompt.invalidated = false
     newPrompt.invalidatedReason = undefined
     newPrompt.invalidatedByPromptKey = undefined
     newPrompt.awaitingCorrection = false
+    newPrompt.correctionRequirement = CorrectionRequirement.REQUIRED
+    newPrompt.correctionNotifiedAt = undefined
     return newPrompt
   }
 

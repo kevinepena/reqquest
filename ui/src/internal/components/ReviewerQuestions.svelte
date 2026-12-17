@@ -5,9 +5,9 @@
   import Edit from 'carbon-icons-svelte/lib/Edit.svelte'
   import SidePanelOpenFilled from 'carbon-icons-svelte/lib/SidePanelOpenFilled.svelte'
   import { enumPromptVisibility, enumRequirementStatus, enumRequirementType, PromptIndicators, statusReasonsToFeedback, statusReasonsToFieldFeedback, phaseChangeSuccessMessage, type PhaseChangeMutations, type StatusReason } from '@reqquest/ui'
-  import { sharedPromptBlockers, correctionReturnSummary, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, isProgramComplete, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
+  import { sharedPromptBlockers, programCorrectionsText, correctionReturnSummary, isInlineReviewerEditPrompt, isDisplayablePrompt, hasDisplayablePrompts, RenderDisplayComponent, applicantRequirementTypes, reviewerRequirementTypes, isProgramComplete, api, getApplicationStatusInfo, PromptSaveQueue, type BasicRequestData } from '$internal'
   import { confirmationStore, FormInlineNotification, Panel, PanelFormDialog, TagSet, UISHELL_STICKY_CONTEXT, type UIShellStickyStore } from '@txstate-mws/carbon-svelte'
-  import { InlineNotification, Tooltip } from 'carbon-components-svelte'
+  import { InlineNotification, Select, SelectItem, Tooltip } from 'carbon-components-svelte'
   import { uiRegistry } from '$local';
   import { Button } from 'carbon-components-svelte'
   import type { PageData } from '../../routes/requests/[id]/approve/[programKey]/$types'
@@ -28,7 +28,7 @@
   type ApplicationRequirement = (typeof appRequest)['applications'][number]['requirements'][number]
 
   export let sections: { key: string, title: string, requirements: ApplicationRequirement[] }[]
-  /** the stage panel that gets the blocking-workflow "Mark complete" button once the application is ready for workflow */
+  /** the blocking stage panel that gets the "Mark complete" button once the application is ready for workflow; never a non-blocking stage, and undefined leaves the button on the last review panel */
   export let lastStageKey: string | undefined = undefined
   export let promptIndicator: Record<string, any>
   export let promptStatusReasons: Record<string, StatusReason[]> = {}
@@ -174,6 +174,34 @@
     }
     knownStatusLabels = labels
     knownStatusAppRequestId = appRequestId
+  }
+
+  // A reviewer deciding that an answer they sent back does, or does not, still have to be corrected. Fires as soon as the
+  // dropdown changes; the refresh then redraws the notice, the top-of-page notice and the "Complete program tasks" panel.
+  let savingCorrectionRequired = false
+  // the Required / Not required choice reads as underlined text until it is clicked, and only then becomes a dropdown
+  const CORRECTION_REQUIRED_HINT = 'Make correction required or not'
+  let editingCorrectionRequired: string | undefined
+  function focusCorrectionSelect (node: HTMLElement) {
+    node.querySelector('select')?.focus()
+  }
+  type CorrectionRequirement = 'REQUIRED' | 'NOT_REQUIRED' | 'NEVER_RECEIVED'
+  const CORRECTION_REQUIREMENTS: CorrectionRequirement[] = ['REQUIRED', 'NOT_REQUIRED', 'NEVER_RECEIVED']
+  const CORRECTION_REQUIREMENT_LABELS: Record<CorrectionRequirement, string> = { REQUIRED: 'Required', NOT_REQUIRED: 'Not required', NEVER_RECEIVED: 'Never received' }
+  async function setCorrectionRequirement (promptKey: string, requirement: CorrectionRequirement) {
+    savingCorrectionRequired = true
+    try {
+      const response = await api.setCorrectionRequirement(appRequest.id, promptKey, requirement)
+      if (!response.success) {
+        toasts.add({ type: 'error', title: 'Action Failed', message: response.messages.map(m => m.message).join('\n') || 'An unknown error occurred.' })
+      }
+    } catch (err: any) {
+      toasts.add({ type: 'error', title: 'Action Failed', message: err?.message ?? 'An unknown error occurred.' })
+    } finally {
+      // also after a failure, so the dropdown goes back to what is on file
+      await refreshReviewData()
+      savingCorrectionRequired = false
+    }
   }
 
   async function refreshReviewData () {
@@ -333,14 +361,18 @@
   $: disabledSections = new Set(sections.filter(section => isSectionDisabled(application, section)).map(section => section.key))
 
   $: readyForWorkflow = !application.nextWorkflowStage && application.phase === 'READY_FOR_WORKFLOW' ? lastStageKey : undefined
-  // otherwise the button sits on the last non-stage panel on the page, wherever the layout put it
-  $: latestWorkflow = readyForWorkflow ?? sections.filter(section => section.requirements.every(r => !r.workflowStage?.key)).pop()?.key
+  // the last panel of the review itself, wherever the layout put it: not a stage panel, and not one holding only acceptance
+  // requirements, which come after the review and are the applicant's
+  $: lastReviewPanel = sections.filter(section => section.requirements.every(r => !r.workflowStage?.key) &&
+    !section.requirements.every(r => r.type === enumRequirementType.ACCEPTANCE)).pop()?.key
+  // otherwise the button sits on that panel
+  $: latestWorkflow = readyForWorkflow ?? lastReviewPanel
   // the "Complete program tasks" panel counts the prompts on this page carrying the red "Required" dot
   $: requiredAnswerCount = new Set(sections.flatMap(section => section.requirements.flatMap(r => r.prompts.filter(isDisplayablePrompt).map(p => p.key)))
     .filter(key => promptIndicator[key]?.indicator === PromptIndicators.PENDING)).size
   // A program with non-blocking workflow still open in the non-blocking phase is finished there, with completeApplication.
   // Any other program has nothing after its last review or blocking workflow step, so the "Complete program tasks" panel
-  // takes over that step: it performs the final advance in place of that section's "Mark complete", and undoes it in place
+  // takes over that step: it performs the final advance in place of that section's "Mark review complete", and undoes it in place
   // of "Edit answers".
   $: selfClosing = !application.completesAfterNonBlocking
   // the advance that lands on REVIEW_COMPLETE
@@ -368,6 +400,10 @@
       href: group.programKey && question.promptId ? `${resolve(`/requests/${appRequest.id}/approve/${group.programKey}`)}#dt-title-${question.promptId}` : undefined
     }))
   }))
+  // answers the applicant has to correct that hold this program - the same list the notice at the top of the page shows
+  $: completionCorrectionsText = programCorrectionsText(
+    (basicRequestData?.correctionsOutstanding ?? []).filter(c => c.programsHeld.includes(application.title)),
+    basicRequestData?.correctionsRequestedAt != null)
   // arriving from one of those links: the row may not have been rendered when the router looked for the anchor
   afterNavigate(async () => {
     const anchor = decodeURIComponent(window.location.hash.slice(1))
@@ -396,7 +432,7 @@
   // Requirement statuses don't matter here - a disqualified review must be reversible, and the API decides via actions.reverseWorkflow
   $: reverseTarget = application.previousWorkflowStage
     ? sections.find(section => section.requirements[0]?.workflowStage?.key === application.previousWorkflowStage?.key)?.key
-    : sections.filter(section => section.requirements.every(r => !r.workflowStage?.key)).pop()?.key
+    : lastReviewPanel
 
   // the Tasks outline is pinned at the same offset as the right-hand sidebar in ApproveLayout, so the two travel down the page level
   const stickyShellHeader = getContext<UIShellStickyStore | undefined>(UISHELL_STICKY_CONTEXT) ?? writable({ height: 0 })
@@ -437,6 +473,7 @@
     state={completionState}
     requiredCount={requiredAnswerCount}
     blockers={completionBlockers}
+    correctionsText={completionCorrectionsText}
     maxHeight="calc(100dvh - {$stickyShellHeader.height}px - 30px)"
   />
 </div>
@@ -470,16 +507,65 @@
             {@const large = editMode && def?.formMode !== 'full' ? def?.formMode === 'large' : def?.displayMode === 'large'}
             {@const dtid = `dt-title-${prompt.id}`}
             {@const disabled = isPromptDisabled(application, section, requirement, prompt)}
+            {#snippet correctionRequiredSelect(correction: typeof prompt.correctionsCaused[number], lowercase: boolean)}
+              {@const editKey = `${prompt.id}:${correction.promptKey}`}
+              {@const label = CORRECTION_REQUIREMENT_LABELS[correction.requirement]}
+              {#if editingCorrectionRequired === editKey && !savingCorrectionRequired}
+                <!-- shown only while choosing: leaving it, Escape, or a choice puts the underlined text back -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span class="corrections-caused-required-edit" use:focusCorrectionSelect
+                  on:focusout={() => { if (editingCorrectionRequired === editKey) editingCorrectionRequired = undefined }}
+                  on:keydown={e => { if (e.key === 'Escape') editingCorrectionRequired = undefined }}>
+                  <Select class="corrections-caused-required" size="sm" inline hideLabel labelText={CORRECTION_REQUIRED_HINT} selected={correction.requirement}
+                    on:update={e => { const requirement = e.detail as CorrectionRequirement; if (requirement !== correction.requirement) { editingCorrectionRequired = undefined; void setCorrectionRequirement(correction.promptKey, requirement) } }}>
+                    <!-- "never received" claims the applicant was asked, so it is offered only once they have been told (the API refuses it otherwise) -->
+                    {#each CORRECTION_REQUIREMENTS.filter(value => value !== 'NEVER_RECEIVED' || correction.applicantNotifiedAt != null || correction.requirement === 'NEVER_RECEIVED') as value (value)}
+                      <SelectItem {value} text={lowercase ? CORRECTION_REQUIREMENT_LABELS[value].toLowerCase() : CORRECTION_REQUIREMENT_LABELS[value]} />
+                    {/each}
+                  </Select>
+                </span>
+              {:else}
+                <button type="button" class="corrections-caused-required-toggle" title={CORRECTION_REQUIRED_HINT} aria-label={`${CORRECTION_REQUIRED_HINT}, currently ${label.toLowerCase()}`} disabled={savingCorrectionRequired}
+                  on:click={() => { editingCorrectionRequired = editKey }}>{lowercase ? label.toLowerCase() : label}</button>
+              {/if}
+            {/snippet}
             {#snippet correctionsCausedNotice()}
               {#if prompt.correctionsCaused.length && !prompt.invalidated}
                 {@const returnSummary = correctionReturnSummary(prompt.correctionsCaused)}
-                <InlineNotification class="corrections-caused" kind="warning" title={returnSummary ? 'Return to applicant required' : 'Correction required from the applicant'} lowContrast hideCloseButton>
+                {@const anyRequired = prompt.correctionsCaused.some(c => c.requirement === 'REQUIRED')}
+                {@const anyNeverReceived = prompt.correctionsCaused.some(c => c.requirement === 'NEVER_RECEIVED')}
+                <!-- what the plain title says when it is not the dropdown: the most pressing state among the questions listed -->
+                {@const plainTitle = `Applicant correction ${anyRequired ? 'required' : anyNeverReceived ? 'never received' : 'not required'}`}
+                {@const maySetRequirement = !!basicRequestData?.actions.setCorrectionRequirement}
+                <!-- one question: the title's own "required" is the dropdown. Otherwise each question gets one. -->
+                {@const titleSelect = maySetRequirement && prompt.correctionsCaused.length === 1}
+                <!-- told by a corrections release or a return, per question; "Yes" only when that holds for every question listed -->
+                {@const applicantNotified = prompt.correctionsCaused.every(c => c.applicantNotifiedAt != null)}
+                <!-- stays a warning for a correction that never came; only "not required" across the board settles it to info -->
+                <InlineNotification class="corrections-caused" kind={anyRequired || anyNeverReceived ? 'warning' : 'info'} title={plainTitle} lowContrast hideCloseButton>
+                  <svelte:fragment slot="titleChildren">
+                    {#if titleSelect}
+                      <span class="corrections-caused-title">Applicant correction {@render correctionRequiredSelect(prompt.correctionsCaused[0], true)}</span>
+                    {:else}
+                      {plainTitle}
+                    {/if}
+                  </svelte:fragment>
                   <!-- not a nested dl the page's own dl.prompts styles every dt/dd beneath it -->
                   <div class="corrections-caused-detail">
-                    <span class="corrections-caused-label">{prompt.correctionsCaused.length > 1 ? 'Questions' : 'Question'}</span>
-                    <div class="corrections-caused-prompt">{prompt.correctionsCaused.map(c => c.title).join(', ')}</div>
-                    <span class="corrections-caused-label">Applicant</span>
-                    <div>{returnSummary ? 'Must be returned to correct' : basicRequestData?.correctionsRequestedAt ? 'Asked to correct' : 'Not told yet'}</div>
+                    {#each prompt.correctionsCaused as correction, i (correction.promptKey)}
+                      <span class="corrections-caused-label">{i > 0 ? '' : prompt.correctionsCaused.length > 1 ? 'Applicant questions:' : 'Applicant question:'}</span>
+                      <div class="corrections-caused-row">
+                        <span class="corrections-caused-prompt">{correction.title}</span>
+                        {#if maySetRequirement && !titleSelect}
+                          {@render correctionRequiredSelect(correction, false)}
+                        {:else if !maySetRequirement && prompt.correctionsCaused.length > 1}
+                          <!-- no permission to change it: the same words as plain text, no underline, tooltip or label. A single question's state is in the title. -->
+                          <span class="corrections-caused-setting">{CORRECTION_REQUIREMENT_LABELS[correction.requirement]}</span>
+                        {/if}
+                      </div>
+                    {/each}
+                    <span class="corrections-caused-label">Applicant notified:</span>
+                    <div class="corrections-caused-notified">{applicantNotified ? 'Yes' : 'No'}</div>
                   </div>
                   {#if returnSummary}
                     <div class="corrections-caused-note">{returnSummary}</div>
@@ -573,7 +659,8 @@
     {#if !section.requirements.every(r => r.type === enumRequirementType.PREQUAL) && ((application.actions?.advanceWorkflow && !finalAdvance) || (application.actions?.reverseWorkflow && !finalReverse))}
       <div class="flex justify-end mt-8">
         {#if application.actions?.advanceWorkflow && !finalAdvance && (application.workflowStage?.key ? application.workflowStage?.key === section.requirements[0]?.workflowStage?.key : section.key === latestWorkflow)}
-          <Button size="small" on:click={advanceWorkflow}>Mark complete</Button>
+          <!-- the advance that lands on 'Review complete' releases the result to the applicant, so it is named for that -->
+          <Button size="small" on:click={advanceWorkflow}>{finalToReviewComplete ? 'Mark review complete' : 'Mark complete'}</Button>
         {:else if application.actions?.reverseWorkflow && !finalReverse && section.key === reverseTarget}
           <Button kind='secondary' size="small" on:click={reverseWorkflow}>Edit answers</Button>
         {/if}
@@ -590,6 +677,7 @@
   canReopen={selfClosing ? finalReverse : !!application.actions?.reopenApplication}
   requiredCount={requiredAnswerCount}
   blockers={completionBlockers}
+  correctionsText={completionCorrectionsText}
   on:complete={completeProgram}
   on:reopen={editProgram}
 />
@@ -723,6 +811,48 @@
   }
   .corrections-caused-label {
     color: var(--cds-text-secondary);
+  }
+  .corrections-caused-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+  }
+  .corrections-caused-title {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.375rem;
+  }
+  /* the dropdown stands in for a word of the title, so it takes the title's weight and no more room than the word */
+  .corrections-caused-title :global(.bx--select-input) {
+    font-weight: 600;
+  }
+  .corrections-caused-title :global(.bx--select--inline),
+  .corrections-caused-title :global(.bx--select-input__wrapper) {
+    width: auto;
+  }
+  .corrections-caused-required-toggle {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    /* the standard link blue, so it reads as something to click */
+    color: var(--cds-link-01, #0f62fe);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .corrections-caused-required-toggle:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .corrections-caused-required-toggle:focus-visible {
+    outline: 2px solid var(--cds-focus, #0f62fe);
+    outline-offset: 2px;
+  }
+  .corrections-caused-row :global(.corrections-caused-required) {
+    flex: 0 0 auto;
   }
   .corrections-caused-note {
     flex-basis: 100%;

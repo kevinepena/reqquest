@@ -681,6 +681,19 @@ class API extends APIBase {
     return this.mutationForDialog(response[phaseChange])
   }
 
+  /** a reviewer's setting for an invalidated applicant answer: still to be corrected, not required, or never received */
+  async setCorrectionRequirement (appRequestId: string, promptKey: string, requirement: 'REQUIRED' | 'NOT_REQUIRED' | 'NEVER_RECEIVED') {
+    const response = await this.client.mutation({
+      __name: 'SetCorrectionRequirement',
+      setCorrectionRequirement: {
+        __args: { appRequestId, promptKey, requirement },
+        success: true,
+        messages: { message: true, type: true, arg: true }
+      }
+    })
+    return this.mutationForDialog(response.setCorrectionRequirement)
+  }
+
   async reclaimFromApplicant (appRequestId: string, discardChanges?: boolean) {
     const response = await this.client.mutation({
       __name: 'ReclaimFromApplicant',
@@ -1025,7 +1038,9 @@ class API extends APIBase {
         correctionsOutstanding: {
           promptKey: true,
           title: true,
-          state: true
+          state: true,
+          // not displayed: narrows the list to the program on screen for the "Complete program tasks" panel
+          programsHeld: true
         },
         applicant: {
           login: true,
@@ -1067,6 +1082,7 @@ class API extends APIBase {
           returnToOffer: true,
           returnToReview: true,
           review: true,
+          setCorrectionRequirement: true,
           submit: true
         },
         applicableActions: {
@@ -1160,7 +1176,9 @@ class API extends APIBase {
               correctionsCaused: {
                 promptKey: true,
                 title: true,
-                requiresReturn: true
+                requiresReturn: true,
+                requirement: true,
+                applicantNotifiedAt: true
               },
               optOut: true,
               noDisplay: true,
